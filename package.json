@@ -1,6 +1,7 @@
 {
   "name": "playwithfood",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "catalog": "node scripts/gen-catalog.mjs",
