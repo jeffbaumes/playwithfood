@@ -1,0 +1,1406 @@
+<title>Play With Food</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;600;700&family=Nunito:wght@500;700;800&display=swap">
+<style>
+/* Layout: a phone-sized app sitting on a gingham tablecloth, with the concept notes beside it (stacked on phones). */
+:root {
+  --table: #f7e3e3; --table-2: #f0cfd2;
+  --milk: #fff8ec; --card: #ffffff; --sunk: #f6ecdd;
+  --ink: #4a3428; --ink-2: #8b6f5e; --line: #ecdcc8;
+  --berry: #ec5f7a; --mint: #4fb68c; --butter: #f2bf3d; --sky: #5fa9dc; --oat: #d9a066;
+  --ghost: rgba(74, 52, 40, .13); --bezel: #4a3428;
+  --display: 'Pixelify Sans', ui-monospace, 'Courier New', monospace;
+  --body: 'Nunito', ui-rounded, system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --table: #2a1f23; --table-2: #33252a;
+    --milk: #2b211d; --card: #382b25; --sunk: #231a17;
+    --ink: #f7eadc; --ink-2: #c7ab98; --line: #4b3a31;
+    --berry: #f37890; --mint: #62c89d; --butter: #f5ca55; --sky: #79b9e6; --oat: #e0ad78;
+    --ghost: rgba(247, 234, 220, .15); --bezel: #120c0a; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --table: #2a1f23; --table-2: #33252a;
+  --milk: #2b211d; --card: #382b25; --sunk: #231a17;
+  --ink: #f7eadc; --ink-2: #c7ab98; --line: #4b3a31;
+  --berry: #f37890; --mint: #62c89d; --butter: #f5ca55; --sky: #79b9e6; --oat: #e0ad78;
+  --ghost: rgba(247, 234, 220, .15); --bezel: #120c0a; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; color: var(--ink); font-family: var(--body); font-size: 15px;
+  background-color: var(--table);
+  background-image:
+    linear-gradient(90deg, var(--table-2) 50%, transparent 50%),
+    linear-gradient(var(--table-2) 50%, transparent 50%);
+  background-size: 48px 48px; background-blend-mode: multiply;
+}
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 3px solid var(--sky); outline-offset: 2px; }
+img.px, .px img, canvas.px { image-rendering: pixelated; image-rendering: crisp-edges; }
+
+.stage {
+  display: flex; gap: 40px; justify-content: center; align-items: flex-start;
+  padding-block: 32px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.phone {
+  position: relative; width: 390px; height: 820px; flex-shrink: 0;
+  border: 10px solid var(--bezel); border-radius: 46px; overflow: hidden;
+  background: var(--milk); box-shadow: 0 18px 0 -6px rgba(74,52,40,.18);
+}
+.app { height: 100%; display: grid; grid-template-rows: auto 1fr auto; }
+
+/* HUD: the always-on bars */
+.hud { padding: 14px 16px 10px; background: var(--milk); border-bottom: 2px dashed var(--line); display: grid; gap: 9px; }
+.hud-top { display: flex; align-items: center; justify-content: space-between; }
+.brand { font-family: var(--display); font-weight: 700; font-size: 22px; letter-spacing: .5px; }
+.brand span { color: var(--berry); }
+.streak { display: inline-flex; align-items: center; gap: 6px; border: 2px solid var(--ink); border-radius: 999px; background: var(--card); padding: 2px 10px 2px 6px; font-family: var(--display); font-weight: 700; font-size: 16px; box-shadow: 0 2px 0 var(--ink); }
+.streak img { width: 24px; }
+.streak.cb { background: color-mix(in srgb, var(--butter) 40%, var(--card)); font-size: 13px; }
+.bars { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
+.bar-h { display: flex; justify-content: space-between; font-size: 11.5px; font-weight: 800; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.bar-h b { color: var(--ink); font-weight: 800; letter-spacing: .4px; text-transform: uppercase; font-size: 10.5px; }
+.seg { display: grid; grid-template-columns: repeat(16, 1fr); gap: 2px; margin-top: 3px; }
+.seg i { height: 7px; border-radius: 1px; background: var(--ghost); }
+.seg i.plan { background: repeating-linear-gradient(135deg, var(--c) 0 2px, transparent 2px 4px); opacity: .75; }
+.seg i.on { background: var(--c); }
+.groups { display: flex; justify-content: space-between; gap: 4px; }
+.grp { display: flex; align-items: center; gap: 4px; }
+.grp img { width: 18px; }
+.pips { display: flex; gap: 2px; }
+.pips i { width: 5px; height: 9px; border-radius: 1px; background: var(--ghost); }
+.pips i.plan { background: var(--ink-2); opacity: .45; }
+.pips i.on { background: var(--mint); }
+
+.view { overflow-y: auto; padding: 12px 16px 20px; display: flex; flex-direction: column; gap: 12px; }
+.view > * { flex-shrink: 0; }
+.tabs { display: grid; grid-template-columns: 1fr 1fr 76px 1fr 1fr; align-items: end; padding: 6px 10px 10px; padding-bottom: max(10px, env(safe-area-inset-bottom, 0px)); background: var(--card); border-top: 2px solid var(--line); }
+.tab { background: none; border: 0; display: grid; justify-items: center; gap: 2px; font-size: 11px; font-weight: 800; color: var(--ink-2); padding: 4px 0; }
+.tab img { width: 24px; opacity: .55; }
+.tab.on { color: var(--ink); }
+.tab.on img { opacity: 1; }
+.plus { justify-self: center; width: 62px; height: 62px; margin-top: -26px; border-radius: 50%; border: 3px solid var(--ink); background: var(--butter); box-shadow: 0 4px 0 var(--ink); font-family: var(--display); font-size: 34px; line-height: 1; color: #4a3428; }
+.plus:active { transform: translateY(3px); box-shadow: 0 1px 0 var(--ink); }
+
+/* Today */
+.week { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
+.dchip { border: 2px solid transparent; background: none; border-radius: 12px; padding: 4px 0 5px; display: grid; justify-items: center; gap: 1px; }
+.dchip span { font-size: 10px; font-weight: 800; color: var(--ink-2); text-transform: uppercase; }
+.dchip b { font-family: var(--display); font-size: 17px; font-weight: 600; }
+.dchip.sel { border-color: var(--ink); background: var(--card); box-shadow: 0 2px 0 var(--ink); }
+.dchip.today span { color: var(--berry); }
+.st { width: 10px; height: 10px; border-radius: 2px; }
+.st.complete { background: var(--berry); }
+.st.planned { border: 2px solid var(--berry); }
+.st.partial { background: var(--ghost); }
+.st.rest { background: var(--sky); border-radius: 50%; }
+.banner { display: flex; gap: 10px; align-items: center; background: var(--sunk); border-radius: 14px; padding: 10px 12px; font-size: 13.5px; font-weight: 700; line-height: 1.35; }
+.banner img { width: 36px; flex-shrink: 0; }
+.banner.win { background: color-mix(in srgb, var(--butter) 30%, var(--card)); }
+.banner.cb { background: color-mix(in srgb, var(--sky) 22%, var(--card)); }
+.meal { display: grid; grid-template-columns: 116px 1fr; gap: 10px; align-items: center; background: var(--card); border: 2px solid var(--line); border-radius: 18px; padding: 10px 12px 10px 8px; cursor: pointer; touch-action: pan-y; transition: transform .15s; position: relative; }
+.meal.empty { border-style: dashed; background: transparent; }
+.meal.empty .pl { opacity: .55; }
+.meal.eaten { border-color: color-mix(in srgb, var(--mint) 55%, var(--line)); }
+.plbox { display: grid; place-items: center; aspect-ratio: 4 / 3; min-width: 0; }
+.plbox img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.pl { width: 116px; max-width: 100%; }
+.meal-b { min-width: 0; display: grid; gap: 4px; }
+.meal-h { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.meal-h h3 { margin: 0; font-family: var(--display); font-size: 18px; font-weight: 600; }
+.kcal { font-size: 12px; font-weight: 800; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.meal-items { margin: 0; font-size: 13px; color: var(--ink-2); line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.meal-a { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { border: 2px solid var(--ink); background: var(--card); border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 800; box-shadow: 0 2px 0 var(--ink); white-space: nowrap; }
+.chip:active { transform: translateY(2px); box-shadow: none; }
+.chip.go { background: var(--mint); color: #20372c; }
+.chip.soft { border-color: var(--line); box-shadow: none; color: var(--ink-2); }
+.hint { font-size: 12.5px; font-weight: 800; color: var(--berry); }
+.linkbtn { background: none; border: 0; padding: 4px 0; font-weight: 800; font-size: 13px; color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; justify-self: center; align-self: center; }
+
+/* Sheets */
+.scrim { position: absolute; inset: 0; background: rgba(40, 26, 20, .38); z-index: 20; }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: 94%; z-index: 21; background: var(--milk); border-radius: 26px 26px 0 0; border-top: 3px solid var(--ink); display: flex; flex-direction: column; animation: up .22s ease-out; padding-bottom: env(safe-area-inset-bottom, 0px); }
+.sheet.tall { height: 94%; }
+@keyframes up { from { transform: translateY(40px); } }
+.grab { width: 44px; height: 5px; border-radius: 3px; background: var(--line); margin: 8px auto 2px; flex-shrink: 0; }
+.s-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 16px 8px; gap: 8px; flex-shrink: 0; }
+.s-head h2 { margin: 0; font-family: var(--display); font-size: 19px; font-weight: 600; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.s-body { overflow-y: auto; padding: 0 16px 16px; display: grid; gap: 12px; align-content: start; }
+
+/* Builder */
+.mode { display: flex; border: 2px solid var(--ink); border-radius: 999px; overflow: hidden; flex-shrink: 0; }
+.mode button { border: 0; background: var(--card); padding: 3px 10px; font-size: 12px; font-weight: 800; }
+.mode button.on { background: var(--ink); color: var(--milk); }
+.b-top { display: grid; grid-template-columns: 156px 1fr; gap: 10px; padding: 0 16px; align-items: center; flex-shrink: 0; }
+.b-plate { justify-self: center; display: block; cursor: pointer; touch-action: none; }
+.b-plate.bump { animation: bump .25s; }
+@keyframes bump { 50% { transform: scale(1.04) rotate(-2deg); } }
+.b-items { display: flex; flex-wrap: wrap; gap: 5px; align-content: center; max-height: 160px; overflow-y: auto; min-width: 0; }
+.b-items:has(.b-edit) { display: block; }
+.it { display: inline-flex; align-items: center; gap: 4px; border: 2px solid var(--line); background: var(--card); border-radius: 10px; padding: 2px 7px 2px 3px; font-size: 12px; font-weight: 800; }
+.it img { width: 24px; }
+.it.sel { border-color: var(--ink); box-shadow: 0 2px 0 var(--ink); }
+.it.hop { animation: hop .35s; }
+.it .in { color: var(--ink-2); font-weight: 700; }
+@keyframes hop { 40% { transform: translateY(-6px); } }
+.b-empty { font-size: 13px; color: var(--ink-2); font-weight: 700; line-height: 1.4; margin: 0; }
+.b-edit { width: 100%; padding: 8px 10px; border-radius: 14px; background: var(--card); border: 2px solid var(--ink); display: grid; gap: 7px; }
+.b-edit-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.b-edit-h strong { font-family: var(--display); font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 6px; line-height: 1.1; }
+.b-edit-h strong img { width: 24px; }
+.back { border: 2px solid var(--line); background: var(--milk); border-radius: 999px; padding: 1px 9px 1px 6px; font-size: 12px; font-weight: 800; }
+.stepper { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.stepper button { width: 28px; height: 28px; border-radius: 9px; border: 2px solid var(--ink); background: var(--milk); font-family: var(--display); font-size: 17px; line-height: 1; }
+.tfs { display: flex; flex-wrap: wrap; gap: 5px; }
+.tf { border: 2px solid var(--line); background: var(--milk); border-radius: 999px; padding: 1px 9px; font-size: 11.5px; font-weight: 800; display: inline-flex; align-items: center; gap: 3px; }
+.tf img { width: 24px; margin: -4px 0; }
+.tf.on { border-color: var(--ink); background: var(--butter); color: #4a3428; }
+.layers { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: 11.5px; font-weight: 800; color: var(--ink-2); }
+.search { margin: 10px 16px 0; display: flex; align-items: center; gap: 8px; border: 2px solid var(--line); border-radius: 12px; background: var(--card); padding: 0 10px; flex-shrink: 0; }
+.search input { flex: 1; min-width: 0; border: 0; background: none; padding: 9px 0; font: inherit; font-weight: 700; color: var(--ink); outline: none; }
+.search svg { flex-shrink: 0; }
+.cats { display: flex; gap: 6px; overflow-x: auto; padding: 10px 16px 6px; scrollbar-width: none; flex-shrink: 0; }
+.cats::-webkit-scrollbar { display: none; }
+.cat { flex-shrink: 0; border: 2px solid var(--line); background: var(--card); border-radius: 999px; padding: 4px 12px; font-size: 12.5px; font-weight: 800; }
+.cat.on { border-color: var(--ink); background: var(--ink); color: var(--milk); }
+.grid { flex: 1; min-height: 120px; overflow-y: auto; padding: 4px 16px 12px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; align-content: start; touch-action: pan-y; }
+.tile { border: 2px solid var(--line); background: var(--card); border-radius: 14px; padding: 8px 2px 6px; display: grid; justify-items: center; gap: 3px; font-size: 11.5px; font-weight: 800; line-height: 1.15; text-align: center; }
+.tile:active { transform: scale(.94); border-color: var(--ink); }
+.tile img { width: 36px; height: 36px; object-fit: contain; }
+.tile small { color: var(--ink-2); font-weight: 700; font-size: 10px; }
+.tile.wide { grid-column: span 2; }
+.tile.wide .plbox { width: 80px; }
+.swipe-hint { text-align: center; font-size: 10.5px; color: var(--ink-2); font-weight: 700; padding-bottom: 2px; flex-shrink: 0; }
+.b-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 16px 12px; border-top: 2px dashed var(--line); font-size: 12.5px; font-weight: 800; color: var(--ink-2); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.arr { flex: 1; overflow-y: auto; padding: 0 16px 12px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.arr > * { flex-shrink: 0; }
+.arr-plate { width: 100%; max-width: 358px; align-self: center; aspect-ratio: 64 / 50; touch-action: none; cursor: grab; display: block; }
+.arr-tip { font-size: 12.5px; color: var(--ink-2); font-weight: 700; line-height: 1.4; margin: 0; }
+
+/* Feed */
+.sec-h { display: flex; justify-content: space-between; align-items: baseline; margin-top: 4px; gap: 8px; }
+.sec-h h2 { margin: 0; font-family: var(--display); font-size: 19px; font-weight: 600; }
+.sec-h span { font-size: 12px; color: var(--ink-2); font-weight: 700; }
+.guides { display: flex; gap: 10px; overflow-x: auto; margin: 0 -16px; padding: 2px 16px 6px; scrollbar-width: none; }
+.guide { flex: 0 0 210px; text-align: left; border: 2px solid var(--ink); border-radius: 16px; background: var(--card); padding: 10px; box-shadow: 0 3px 0 var(--ink); display: grid; gap: 6px; }
+.guide .gp { display: flex; }
+.guide .gp .plbox { width: 64px; margin-right: -6px; }
+.guide strong { font-family: var(--display); font-size: 15px; font-weight: 600; line-height: 1.15; }
+.guide small { color: var(--ink-2); font-weight: 700; font-size: 11.5px; }
+.nudge { display: flex; align-items: center; gap: 10px; background: color-mix(in srgb, var(--sky) 20%, var(--card)); border-radius: 16px; padding: 10px 12px; font-size: 13px; font-weight: 700; line-height: 1.35; }
+.nudge .ava { width: 34px; height: 34px; }
+.nudge span { flex: 1; min-width: 0; }
+.post { background: var(--card); border: 2px solid var(--line); border-radius: 18px; padding: 12px; display: grid; gap: 10px; }
+.who { display: flex; align-items: center; gap: 10px; background: none; border: 0; padding: 0; text-align: left; }
+.ava { width: 38px; height: 38px; border-radius: 50%; background: var(--sunk); border: 2px solid var(--ink); display: grid; place-items: center; flex-shrink: 0; }
+.ava img { width: 24px; }
+.who b { display: block; font-size: 14px; }
+.who small { color: var(--ink-2); font-weight: 700; font-size: 12px; }
+.post-body { display: grid; grid-template-columns: 140px 1fr; gap: 12px; align-items: center; }
+.post-body .pl { width: 140px; }
+.post-note { margin: 0; font-size: 13.5px; line-height: 1.4; }
+.mini-stats { display: flex; gap: 4px 10px; flex-wrap: wrap; font-size: 11.5px; font-weight: 800; color: var(--ink-2); font-variant-numeric: tabular-nums; margin-top: 6px; }
+.post-a { display: flex; gap: 6px; align-items: center; }
+.post-a .count { margin-left: auto; font-size: 12px; color: var(--ink-2); font-weight: 700; }
+.chip.cheered { background: var(--butter); color: #4a3428; }
+.mini-groups { display: flex; gap: 8px; margin-top: 6px; }
+.mini-groups .grp img { width: 14px; }
+.mini-groups .pips i { width: 4px; height: 7px; }
+.hist { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.hcol { display: grid; gap: 2px; justify-items: center; }
+.hcol span { font-size: 10px; font-weight: 800; color: var(--ink-2); text-transform: uppercase; }
+.hcol .plbox { width: 100%; max-width: 50px; }
+
+/* Me */
+.me-card { display: grid; grid-template-columns: auto 1fr; gap: 14px; align-items: center; background: var(--card); border: 2px solid var(--ink); border-radius: 18px; padding: 14px; box-shadow: 0 3px 0 var(--ink); }
+.me-card .ava { width: 64px; height: 64px; }
+.me-card .ava img { width: 36px; }
+.big { font-family: var(--display); font-size: 40px; font-weight: 700; line-height: 1; }
+.big small { font-size: 15px; font-weight: 600; }
+.sub { color: var(--ink-2); font-size: 12.5px; font-weight: 700; line-height: 1.4; }
+.cal { display: grid; grid-template-columns: repeat(7, minmax(0, 26px)); justify-content: space-between; gap: 6px; background: var(--card); border: 2px solid var(--line); border-radius: 16px; padding: 12px; }
+.cal i { aspect-ratio: 1; max-width: 100%; border-radius: 4px; background: var(--ghost); }
+.cal i.c { background: var(--berry); }
+.cal i.p { background: color-mix(in srgb, var(--berry) 40%, transparent); }
+.cal i.r { background: var(--sky); border-radius: 50%; }
+.cal i.t { outline: 2px solid var(--ink); outline-offset: 1px; }
+.tokens { display: flex; gap: 6px; }
+.tokens i { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--sky); }
+.tokens i.on { background: var(--sky); }
+.badges { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.badge { display: grid; justify-items: center; gap: 3px; text-align: center; font-size: 10.5px; font-weight: 800; line-height: 1.15; padding: 8px 2px; border-radius: 14px; background: var(--card); border: 2px solid var(--line); }
+.badge .medal { width: 46px; height: 46px; border-radius: 12px; display: grid; place-items: center; background: color-mix(in srgb, var(--butter) 45%, var(--card)); border: 2px solid var(--ink); }
+.badge .medal img { width: 36px; }
+.badge.locked .medal { background: var(--sunk); border-color: var(--line); }
+.badge.locked .medal img { filter: grayscale(1); opacity: .4; }
+.badge small { color: var(--ink-2); font-weight: 700; font-variant-numeric: tabular-nums; }
+.rowcard { background: var(--card); border: 2px solid var(--line); border-radius: 16px; padding: 12px; display: grid; gap: 10px; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-weight: 800; font-size: 13.5px; flex-wrap: wrap; }
+.saved { display: flex; align-items: center; gap: 10px; }
+.saved .plbox { width: 64px; flex-shrink: 0; }
+.saved div { flex: 1; min-width: 0; }
+.saved b { display: block; font-size: 13.5px; }
+.saved small { color: var(--ink-2); font-weight: 700; font-size: 11.5px; }
+.seg-ctl { display: flex; border: 2px solid var(--ink); border-radius: 999px; overflow: hidden; }
+.seg-ctl button { border: 0; background: var(--card); padding: 4px 10px; font-size: 12px; font-weight: 800; }
+.seg-ctl button.on { background: var(--ink); color: var(--milk); }
+
+/* Share */
+.share-img { width: 100%; max-width: 300px; justify-self: center; border-radius: 16px; border: 2px solid var(--ink); box-shadow: 0 4px 0 var(--ink); -webkit-touch-callout: default; }
+.share-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.share-btns .chip { padding: 8px; text-align: center; }
+.urlbox { display: flex; gap: 8px; align-items: center; background: var(--sunk); border-radius: 12px; padding: 8px 10px; font-size: 13px; font-weight: 700; }
+.urlbox code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; }
+
+.toast { position: absolute; left: 16px; right: 16px; top: 14px; z-index: 40; display: flex; gap: 10px; align-items: center; background: var(--ink); color: var(--milk); border-radius: 16px; padding: 10px 14px; font-weight: 800; font-size: 13.5px; line-height: 1.3; animation: drop .3s ease-out; }
+.toast img { width: 36px; flex-shrink: 0; }
+@keyframes drop { from { transform: translateY(-20px); opacity: 0; } }
+.confetti { position: absolute; inset: 0; pointer-events: none; z-index: 39; overflow: hidden; }
+.confetti i { position: absolute; top: -10px; width: 7px; height: 7px; animation: fall 1.4s ease-in forwards; }
+@keyframes fall { to { transform: translateY(700px) rotate(260deg); } }
+
+/* Notes */
+.notes { width: 100%; max-width: 480px; background: var(--milk); border: 3px solid var(--bezel); border-radius: 26px; padding: 24px 24px 20px; line-height: 1.55; box-shadow: 0 10px 0 -4px rgba(74,52,40,.18); }
+.notes h1 { font-family: var(--display); font-weight: 700; font-size: 30px; margin: 0 0 4px; line-height: 1.1; text-wrap: balance; }
+.notes h1 span { color: var(--berry); }
+.notes h2 { font-family: var(--display); font-weight: 600; font-size: 18px; margin: 22px 0 6px; }
+.notes p, .notes li { font-size: 14.5px; margin: 0 0 8px; max-width: 62ch; }
+.notes ul, .notes ol { padding-left: 20px; margin: 0 0 8px; }
+.notes .lede { color: var(--ink-2); font-weight: 700; }
+.notes table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+.notes td, .notes th { text-align: left; padding: 5px 6px; border-bottom: 1px dashed var(--line); vertical-align: top; }
+.notes th { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--ink-2); }
+.tw { overflow-x: auto; }
+.rev { font-size: 11px; font-weight: 800; letter-spacing: .5px; text-transform: uppercase; color: var(--berry); }
+
+@media (max-width: 860px) {
+  .stage { flex-direction: column; align-items: stretch; padding: 0; gap: 0; }
+  .phone { width: 100%; height: 100vh; height: 100dvh; max-height: 900px; border: 0; border-radius: 0; box-shadow: none; }
+  .notes { max-width: none; border-radius: 0; border: 0; border-top: 3px dashed var(--line); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 24px 40px; }
+}
+@media (max-width: 370px) {
+  .grid { grid-template-columns: repeat(3, 1fr); }
+  .meal { grid-template-columns: 92px 1fr; }
+  .pl { width: 92px; }
+  .b-top { grid-template-columns: 120px 1fr; }
+  .b-plate { width: 120px; }
+  .post-body { grid-template-columns: 110px 1fr; }
+  .post-body .pl { width: 110px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+</style>
+
+<div class="stage">
+  <div class="phone" id="phone">
+    <div class="app">
+      <header class="hud" id="hud"></header>
+      <main class="view" id="view"></main>
+      <nav class="tabs" id="tabs"></nav>
+    </div>
+    <div class="scrim" id="scrim" hidden></div>
+    <section class="sheet" id="sheet" hidden></section>
+    <div class="confetti" id="confetti"></div>
+    <div class="toast" id="toast" hidden></div>
+  </div>
+
+  <aside class="notes">
+    <span class="rev">Round 2</span>
+    <h1>play<span>with</span>food</h1>
+    <p class="lede">A cozy food tracker. You build each meal with a few taps on a little pixel plate, check it off when you eat it, and share meals instead of photos.</p>
+
+    <h2>New this round</h2>
+    <ul>
+      <li><b>No plate.</b> A meal is just its foods, packed tightly. Every single food is a 12×12 sprite in the same square, so they're all the same size and equally easy to tap. Containers come in fixed sizes by how many foods they hold, and each size always uses the same arrangement. The layout is a row: containers with food on them, then a grid of single foods, then a column of drinks. Drinks keep their own column on the right.</li>
+      <li><b>Containers, one level deep.</b> Every food starts the same size. Lots of things can hold other foods: bowls (rice, pasta, oatmeal, yogurt, salad, beans), bread, buns, bagels, tortillas, pizza, pancakes, waffles, baked or mashed potatoes, and fried or scrambled eggs. When they do, they grow to fit, and what's on them is arranged the same way the plate arranges food. A sandwich is bread with things on it. An omelette is a scrambled egg with ham and cheese on it. A burrito is a tortilla with rice and beans. There's no fixed "ham sandwich" food.</li>
+      <li><b>Only one level.</b> Something sitting on a container can't hold anything itself. Rice inside a tortilla is just a little mound of rice.</li>
+      <li><b>Adding is still a tap.</b> Tap a bowl, bread or egg (on the plate or in the list), then tap foods below and they go on it. With nothing selected, foods go on the plate. To move a food later, select it and pick <b>On: Plate / Yogurt / Bread…</b></li>
+      <li><b>Each preparation has its own picture.</b> Fried, boiled and scrambled eggs, fries, mashed potato, banana coins and sliced tomato are hand-drawn. Anything else uses a shared diced, mashed or grilled style in that food's colors.</li>
+      <li><b>Comeback days.</b> Planning a day ahead earns a rest day, and you can hold up to 2. A missed day spends one and your streak carries on. With none left, the next day becomes a comeback day with its own star. Try <b>Preview a comeback day</b> on the Me tab.</li>
+      <li><b>Text a meal as a picture.</b> Share draws a PNG card of the meal or the whole day. In this preview, use Copy image or long-press the picture.</li>
+      <li><b>Following is one-way</b>, and followers see everything.</li>
+    </ul>
+
+    <h2>Try these</h2>
+    <ul>
+      <li>Open an empty <b>Snacks</b>. Add yogurt, then tap blueberries and granola. They go into the yogurt, and it grows.</li>
+      <li>Add bread, then ham, cheese and lettuce to build a sandwich.</li>
+      <li>Add an egg and set it to scrambled. It becomes a container, so ham and cheese can go on it.</li>
+      <li>Tap any food on a container and use <b>On:</b> to move it back to the plate.</li>
+    </ul>
+
+    <h2>Still open</h2>
+    <ol>
+      <li>Every food is drawn at one fixed size, and only containers grow. Big meals shrink a little to fit their card. Is that the right trade-off, or should cards scroll or wrap instead?</li>
+      <li>Should a closed sandwich (a second slice on top) exist at all, or is open-face always fine?</li>
+      <li>Should a rest day be spent automatically, or should you choose to use one?</li>
+      <li>Should a friend's comeback show up in your feed by default?</li>
+    </ol>
+
+    <h2>Hosting on Cloudflare's free tier</h2>
+    <div class="tw"><table>
+      <tr><th>Piece</th><th>Service</th><th>1,000 users</th></tr>
+      <tr><td>App, sprites, food database</td><td>Pages</td><td>Static, unlimited bandwidth</td></tr>
+      <tr><td>API</td><td>Workers</td><td>~40k of 100k requests/day</td></tr>
+      <tr><td>Meals, follows, cheers</td><td>D1</td><td>~25k of 100k writes/day</td></tr>
+      <tr><td>Shared meal images</td><td>R2</td><td>Drawn on the phone and uploaded; a few MB total</td></tr>
+    </table></div>
+    <p>Meal pictures are drawn on the phone from the same sprites, so the server never renders images. The food database is a curated subset of USDA FoodData Central and ships as static JSON. For sign-in: passkeys, with Google as a fallback.</p>
+    <p><button class="linkbtn" data-act="reset" style="padding:0">Reset the demo data</button></p>
+  </aside>
+</div>
+
+<script>
+(() => {
+/* ---------- Pixel art ---------- */
+const PAL = {k:'#4a3428',r:'#ec5a5a',R:'#b83c46',o:'#f59a3c',O:'#d1702a',y:'#f8d65a',Y:'#d6a53a',g:'#78c850',G:'#3f8f45',l:'#b8e07c',b:'#a66a3f',B:'#6e4228',w:'#fffaf0',W:'#e3dbcc',p:'#f6a7bb',P:'#de7d98',t:'#ecc58e',T:'#c9935a',u:'#86c3ea',U:'#5a97c6',m:'#8b62c9',s:'#f4876a',c:'#fff0c4'};
+const SPR = {
+apple:`
+.....G......
+....kGk.....
+..kkkbkkk...
+.krrrrrrrRk.
+krrwrrrrrrRk
+krwrrrrrrrRk
+krrrrrrrrrRk
+krrrrrrrrrRk
+krrrrrrrrRRk
+.krrrrrrRRk.
+..kRRkkRRk..
+...kk..kk...`,
+banana:`
+..........kk
+.........kbk
+........kyk.
+.......kyyk.
+......kyyyk.
+.....kyyyYk.
+...kkyyyyYk.
+.kkyyyyyYk..
+kyyyyyyYYk..
+kYyyyyYYk...
+.kkYYYkk....
+...kkk......`,
+banana_coins:`
+.kkk...kkk..
+kcycy.kcyck.
+kyYyk.kyYyk.
+kcyck.kcyck.
+.kkkkkk.kk..
+...kcyck....
+...kyYyk....
+...kcyck....
+....kkk.....`,
+strawberry:`
+...kGgGk....
+..kGgGgGk...
+.krrGgrrrk..
+krrrrrrcrrk.
+krcrrrrrrrk.
+krrrrcrrrrk.
+.krrrrrrck..
+.krcrrrrrk..
+..krrrcrk...
+...krrrk....
+....kkk.....`,
+blueberries:`
+....kkk.....
+...kmmmk....
+..kmmwmmk...
+.kkkmmkkkk..
+kmmmkkmmmmk.
+kmwmmkmwmmk.
+kmmmmkmmmmk.
+.kkkk.kkkk..`,
+orange:`
+....kGk.....
+..kkkGkkk...
+.koooooooOk.
+kowooooooOk.
+kowoooooooOk
+koooooooooOk
+kooooooooOOk
+.koooooooOk.
+..kkkkkkkk..`,
+avocado:`
+....kkk.....
+...kGlGk....
+..kGlllGk...
+..kGlllGk...
+.kGlllllGk..
+.kGllbbllGk.
+kGllbBBblGk.
+kGllbBBblGk.
+kGlllbblllGk
+.kGlllllllGk
+..kGGGGGGGk.
+...kkkkkkk..`,
+carrot:`
+........G.G.
+.......GgGg.
+........Gg..
+.......kok..
+......koOk..
+.....kooOk..
+....koooOk..
+...kooOok...
+..kooOok....
+.kooOk......
+.kOok.......
+..kk........`,
+broccoli:`
+...kkkkk....
+..kGgggGkk..
+.kgggGggggk.
+kgGgggggGggk
+kggggGgggggk
+.kGggggggGk.
+..kkklllkk..
+....klllk...
+....klllk...
+....kllk....
+.....kk.....`,
+tomato:`
+....kGk.....
+..kkGGGkk...
+.krGrrrGrk..
+krrwrrrrrRk.
+krwrrrrrrRk.
+krrrrrrrrRk.
+krrrrrrrRRk.
+.krrrrrRRk..
+..kkkkkkk...`,
+tomato_slice:`
+..kkkkkk..
+.krrrrrrk.
+krRcrrcRrk
+krrrRRrrrk
+krRcrrcRrk
+.krrrrrrk.
+..kkkkkk..`,
+lettuce:`
+.kk.kkk.kk..
+kgGkgggkgGk.
+kgglggglggGk
+kGgggGgggggk
+.kgglggGggk.
+..kkGkkkGk..
+...k...k....`,
+potato:`
+...kkkkk....
+.kkTtttTkk..
+kTttttbttTk.
+kttbtttttTk.
+kttttttbtTk.
+kTtttbtttTk.
+.kTttttTTk..
+..kkkkkkk...`,
+potato_mash:`
+....kkkk....
+..kkyyyykk..
+.kccyyyyYcck
+kcwcccccccck
+kcccccccccTk
+.kcccccTTTk.
+..kkkkkkkk..`,
+fries:`
+..k.k..k....
+.kyky.kyk...
+.kykykkyk.k.
+.kykykyykkyk
+kkyyyyyyyyk.
+krrrrrrrrrk.
+krrwrrrrrrk.
+krrrrrrrrrk.
+.kkkkkkkkk..`,
+bread:`
+..kkkkkkkk..
+.kTTTTTTTTk.
+kTttttttttTk
+kTttttttttTk
+.kTttttttTk.
+.kTttttttTk.
+.kTttttttTk.
+.kTttttttTk.
+.kTTTTTTTTk.
+..kkkkkkkk..`,
+bun_top:`
+...kkkkkk...
+.kkTTTTTTkk.
+kTTcTTTTcTTk
+kTcTTTTcTTTk
+kTTTTcTTTTTk
+kTTTTTTTTTTk
+.kkkkkkkkkk.`,
+pizza:`
+kkkkkkkkkk..
+kTTTTTTTTk..
+.kyryyyrk...
+.kyyyryyk...
+..kyryyk....
+..kyyyk.....
+...kyrk.....
+...kyk......
+....k.......`,
+egg_whole:`
+....kkkk....
+...kwwwwk...
+..kwwwwwWk..
+.kwwwwwwwWk.
+.kwwwwwwwWk.
+.kwwwwwwWWk.
+.kwwwwwwWWk.
+..kwwwwWWk..
+...kkkkkk...`,
+egg_fried:`
+...kkkk.....
+..kwwwwkk...
+.kwwwwwwwk..
+kwwwkkkwwwk.
+kwwkyyyykwk.
+kwwkyycykwwk
+kwwkyyyykwwk
+.kwwkkkkwwk.
+.kwwwwwwwwk.
+..kkwwwwkk..
+....kkkk....`,
+egg_boiled:`
+.kkk...kkk.
+kwwwk.kwwwk
+kwyyk.kyywk
+kwyyk.kyywk
+kwwwk.kwwwk
+.kkk...kkk.`,
+egg_scrambled:`
+..kk.kkk....
+.kyykyyykk..
+kyyyycyyyyk.
+kycyyyyyycyk
+.kyyyyccyyk.
+kyyyyyyyyyk.
+.kkyyykkyk..
+...kkk..k...`,
+ham:`
+..kkkkkkk..
+.kpppppppk.
+kpwpppPpppk
+kppppppppPk
+kpPpppppPpk
+.kpppppPpk.
+..kkkkkkk..`,
+patty:`
+..kkkkkkkk..
+.kBBbBBBbBk.
+kBbBBBbBBBBk
+kBBBbBBBbBBk
+.kBBBBbBBBk.
+..kkkkkkkk..`,
+cheese_slice:`
+kkkkkkkkkk
+kyyyyyyyYk
+kyYyyyyyyk
+kyyyyyYyyk
+kyyyyyyyyk
+kyyYyyyyYk
+kkkkkkkkkk`,
+chicken:`
+.....kkkk...
+....kTTTTk..
+...kTttttTk.
+..kTtttttTk.
+..kTttttTTk.
+..kTtttTTk..
+...kTTTTk...
+..kwkkkk....
+.kwwk.......
+kwwWk.......
+.kwk........
+..k.........`,
+steak:`
+..kkkkkkk...
+.krrrrrrRkk.
+krrrwwrrrrRk
+krrrrwwrrrRk
+krrrrrrrrRRk
+.krrrrrrrRk.
+..kkRRRRRk..
+....kkkkk...`,
+salmon:`
+...kkkkkkk..
+..ksssssssk.
+.kswsswsswsk
+kssswsswssk.
+ksswsswsssk.
+.kssswsswsk.
+..ksssssssk.
+...kkkkkkk..`,
+tofu:`
+...kkkkkkk..
+..kwwwwwwWk.
+.kwwwwwwWWk.
+kkkkkkkkWWk.
+kwwwwwwkWWk.
+kwwwwwwkWk..
+kwwwwwwkk...
+kkkkkkkk....`,
+almonds:`
+.kk...kk....
+kTTk.kTTk...
+kTtTkkTtTk..
+kTtTkTttTk..
+.kTkkkTtTk..
+..kTTk.kk...
+.kTttTk.....
+.kTttTk.....
+..kkkk......`,
+granola:`
+..kk.kk.....
+.kTtkbTk.k..
+kTtbTtTkkTk.
+kbTtTbtTtTk.
+.kTkbTtTbk..
+..kk.kkkk...`,
+coffee:`
+..k..k......
+...k..k.....
+..k..k......
+kkkkkkkkk...
+kBbbbbbBkkk.
+kwwwwwwwk.k.
+kwwwwwwwk.k.
+kwwwwwwWkkk.
+kwwwwwWWk...
+kwwwwWWWk...
+.kkkkkkk....`,
+tortilla:`
+...kkkkk...
+.kkcccTckk.
+kcTccccccck
+kcccccTccck
+kccTcccccTk
+.kkcccccckk
+...kkkkk...`,
+cookie:`
+...kkkkk....
+.kkTttTtkk..
+kTtBttttBtk.
+kttttBtttTk.
+kTBtttttBtk.
+kttttBttttk.
+.kTtttttTk..
+..kkkkkkk...`,
+mystery:`
+.....kk.....
+....kWWk....
+..kkkkkkkk..
+.kwwwwwwWWk.
+kwwwwwwwwWWk
+kwcwwwwwwWWk
+kwcwwwwwwWWk
+kkkkkkkkkkkk
+kWWWWWWWWWWk
+.kkkkkkkkkk.`,
+star:`
+.....kk.....
+....kyyk....
+....kyyk....
+kkkkkyykkkkk
+kyyyyyyyyyyk
+.kyyyyyyyyk.
+..kyyyyyyk..
+..kyyyyyyk..
+.kyyykkyyyk.
+.kyykk.kkyk.
+.kkk.....kk.`,
+/* generic templates: 1 = food's main color, 2 = its shade */
+dice:`
+.kkk...kkk.
+k112k.k112k
+k122k.k122k
+.kkkkkk.kk.
+...k112k...
+.kkk122kkk.
+k112kkk112k
+k122k.k122k
+.kkk...kkk.`,
+mound:`
+....kkkk....
+..kk1111kk..
+.k11w11111k.
+k1111111112k
+k1111111222k
+.kk222222kk.
+...kkkkkk...`,
+spread:`
+..kkkkk....
+.k11111kk..
+k11w11111k.
+k111111112k
+.k1111122k.
+..kk122kk..
+....kk.....`,
+glass:`
+k........k
+kw.......k
+kkkkkkkkkk
+k1w111112k
+k1w111112k
+k11111112k
+k11111122k
+k11111122k
+.k111122k.
+.k111122k.
+.kkkkkkkk.`
+};
+const TF = {
+  chopped:{l:'Chopped'}, sliced:{l:'Sliced'}, grated:{l:'Grated'}, mashed:{l:'Mashed'},
+  grilled:{l:'Grilled',grill:1,tint:['#6e4228',.12]},
+  fried:{l:'Fried',tint:['#e09a3a',.38],add:{kcal:45,f:5}},
+  roasted:{l:'Roasted',tint:['#a8662e',.28],add:{kcal:40,f:4.5}},
+  steamed:{l:'Steamed',tint:['#ffffff',.18]}, boiled:{l:'Boiled',tint:['#ffffff',.14]},
+  toasted:{l:'Toasted',tint:['#a0602e',.3]},
+  scrambled:{l:'Scrambled',add:{kcal:20,f:2}}
+};
+function hexMix(a, b, t){ const p=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)); const A=p(a),B=p(b); return '#'+A.map((v,i)=>Math.round(v+(B[i]-v)*t).toString(16).padStart(2,'0')).join(''); }
+
+/* ---------- Food data (per serving, rough USDA values) ---------- */
+const FD = (id,name,g,serv,n,gs,o={}) => ({id,name,g,serv,kcal:n[0],p:n[1],f:n[2],c:n[3],gs,tf:[],form:'piece',col:'tT',...o});
+const FOODS = [
+ FD('apple','Apple','fruit','1 medium',[95,.5,.3,25],{fruit:1},{col:'rR',tf:['chopped'],bit:['rw','wr']}),
+ FD('banana','Banana','fruit','1 medium',[105,1.3,.4,27],{fruit:1},{col:'yY',tf:['sliced','mashed'],v:{sliced:'banana_coins'},bit:['.y.','yYy','.y.']}),
+ FD('strawberry','Strawberries','fruit','1 cup',[50,1,.5,12],{fruit:1},{col:'rR',tf:['sliced'],bit:['rr','rc']}),
+ FD('blueberries','Blueberries','fruit','1 cup',[85,1.1,.5,21],{fruit:1},{form:'scatter',col:'mm',bit:['mw','mm']}),
+ FD('orange','Orange','fruit','1 medium',[62,1.2,.2,15],{fruit:1},{col:'oO',tf:['sliced'],bit:['oo','oc']}),
+ FD('avocado','Avocado','veg','½ fruit',[120,1.5,11,6],{veg:1},{col:'lG',rank:4,tf:['sliced','mashed'],bit:['ll','lG']}),
+ FD('carrot','Carrot','veg','1 medium',[25,.6,.1,6],{veg:.5},{col:'oO',tf:['chopped','roasted','steamed'],bit:['oo','oO']}),
+ FD('broccoli','Broccoli','veg','1 cup',[55,3.7,.6,11],{veg:1},{col:'gG',tf:['steamed','roasted','chopped'],bit:['gG','Gg']}),
+ FD('tomato','Tomato','veg','1 medium',[22,1,.2,5],{veg:.5},{col:'rR',rank:4,tf:['sliced','chopped','roasted'],v:{sliced:'tomato_slice'},bit:['rr','rc']}),
+ FD('lettuce','Lettuce','veg','2 leaves',[5,.5,.1,1],{veg:.25},{form:'layer',rank:4,col:'gl',bit:['gl','lg']}),
+ FD('salad','Green salad','veg','2 cups',[25,1.5,.3,5],{veg:1},{form:'bowl',holds:'bowl',fill:['g','G','l'],col:'gG'}),
+ FD('potato','Potato','veg','1 medium',[160,4.3,.2,37],{veg:1},{col:'tT',tf:['mashed','fried','roasted','boiled'],v:{mashed:'potato_mash',fried:'fries'}}),
+ FD('bread','Bread','grain','1 slice',[80,3,1,14],{grain:1},{holds:'slice',tf:['toasted'],col:'tT'}),
+ FD('bun','Bun','grain','1 bun',[140,5,2,26],{grain:2},{holds:'bun',col:'TT',spr:'bun_top'}),
+ FD('rice','Rice','grain','1 cup',[205,4.3,.4,45],{grain:2},{form:'bowl',holds:'bowl',fill:['w','W','c'],col:'wW'}),
+ FD('pasta','Pasta','grain','1 cup',[220,8,1.3,43],{grain:2},{form:'bowl',holds:'bowl',fill:['y','Y','c'],col:'yY'}),
+ FD('oatmeal','Oatmeal','grain','1 bowl',[160,6,3,27],{grain:1},{form:'bowl',holds:'bowl',fill:['t','T','c'],col:'tT'}),
+ FD('granola','Granola','grain','¼ cup',[120,3,4,20],{grain:1},{form:'scatter',col:'Tt',bit:['Tt','tb']}),
+ FD('pizza','Pizza','grain','1 slice',[285,12,10,36],{grain:1,dairy:.5},{holds:'pizza',col:'yr'}),
+ FD('pancake','Pancakes','grain','2 small',[180,5,6,26],{grain:1},{holds:'pancake',col:'tT'}),
+ FD('waffle','Waffle','grain','1 waffle',[220,6,11,25],{grain:1},{holds:'waffle',col:'tT'}),
+ FD('bagel','Bagel','grain','1 bagel',[270,10,1.5,53],{grain:3},{holds:'bagel',col:'Tt'}),
+ FD('tortilla','Tortilla','grain','1 large',[210,5.5,5,36],{grain:2},{holds:'tortilla',col:'ct'}),
+ FD('egg','Egg','protein','1 large',[72,6,5,.4],{protein:1},{spr:'egg_whole',rank:1,col:'yw',tf:['fried','boiled','scrambled'],v:{fried:'egg_fried',boiled:'egg_boiled',scrambled:'egg_scrambled'},bit:['yy','yc']}),
+ FD('ham','Ham','protein','2 slices',[60,9,2,1],{protein:1},{form:'layer',rank:2,col:'pP',tf:['chopped'],bit:['pp','pP']}),
+ FD('patty','Burger patty','protein','4 oz',[240,20,17,0],{protein:3},{form:'layer',rank:2,col:'Bb',tf:['grilled']}),
+ FD('chicken','Chicken','protein','1 drumstick',[190,24,10,0],{protein:2},{col:'tT',tf:['grilled','fried','roasted','chopped'],bit:['tt','tT']}),
+ FD('steak','Steak','protein','4 oz',[270,26,18,0],{protein:3},{col:'bB',tf:['grilled','fried','chopped'],bit:['bB','Bb']}),
+ FD('salmon','Salmon','protein','4 oz',[230,25,14,0],{protein:3},{col:'sw',tf:['grilled','roasted','fried']}),
+ FD('tofu','Tofu','protein','½ cup',[95,10,5,2],{protein:1.5},{col:'wW',tf:['fried','grilled','chopped'],bit:['ww','wW']}),
+ FD('beans','Black beans','protein','½ cup',[115,7.6,.5,20],{protein:1},{form:'bowl',holds:'bowl',fill:['B','b','R'],col:'Bb',bit:['Bb','bB']}),
+ FD('almonds','Almonds','protein','1 oz',[165,6,14,6],{protein:1},{form:'scatter',col:'Tt',bit:['Tt']}),
+ FD('peanut','Peanut butter','protein','2 tbsp',[190,7,16,7],{protein:1},{form:'layer',rank:.5,spr:'spread:bB',col:'bB'}),
+ FD('cheese','Cheese','dairy','1 slice',[115,7,9,.4],{dairy:.5},{form:'layer',rank:3,spr:'cheese_slice',col:'yY',tf:['grated'],bit:['y.','Yy']}),
+ FD('yogurt','Yogurt','dairy','1 cup',[150,8,4,17],{dairy:1},{form:'bowl',holds:'bowl',fill:['w','c','p'],col:'wc'}),
+ FD('milk','Milk','dairy','1 cup',[120,8,5,12],{dairy:1},{form:'drink',spr:'glass:wW'}),
+ FD('coffee','Coffee','extra','1 cup',[5,.3,0,0],{},{form:'drink'}),
+ FD('water','Water','extra','1 glass',[0,0,0,0],{},{form:'drink',spr:'glass:uU'}),
+ FD('juice','Orange juice','extra','1 cup',[110,1.7,.5,26],{fruit:1},{form:'drink',spr:'glass:oO'}),
+ FD('cookie','Cookie','extra','1 cookie',[160,2,8,21],{}),
+ FD('mystery','Mystery food','extra','1 serving',[150,5,5,20],{})
+];
+const F = {}; FOODS.forEach(f=>F[f.id]=f);
+const GROUPS = [
+ {k:'fruit',l:'Fruit',icon:'apple',t:2},{k:'veg',l:'Veg',icon:'broccoli',t:3},{k:'grain',l:'Grain',icon:'bread',t:6},
+ {k:'protein',l:'Protein',icon:'chicken',t:5},{k:'dairy',l:'Dairy',icon:'cheese_slice',t:3}
+];
+const CATS = [['recent','Recent'],['fruit','Fruit'],['veg','Veg'],['grain','Grains'],['protein','Protein'],['dairy','Dairy'],['extra','Drinks & treats'],['saved','Saved']];
+const RECENT = ['coffee','oatmeal','blueberries','egg','bread','banana','salmon','rice','tortilla','yogurt','granola','apple'];
+const SLOTS = [['breakfast','Breakfast'],['lunch','Lunch'],['dinner','Dinner'],['snacks','Snacks']];
+const SL = Object.fromEntries(SLOTS);
+
+/* ---------- Sprite resolution ---------- */
+const CUTS = ['chopped','grated','sliced'];
+function resolve(it){
+  const f=F[it.id]; let sid=f.spr||f.id, tf=it.tf;
+  if (f.form==='bowl' || !SPR[sid.split(':')[0]]) return {sid:'mound:'+f.col, tf:null};
+  if (it.tf){
+    if (f.v && f.v[it.tf]) { sid=f.v[it.tf]; tf=null; }
+    else if (CUTS.includes(it.tf)) { sid='dice:'+f.col; tf=null; }
+    else if (it.tf==='mashed') { sid='mound:'+f.col; tf=null; }
+  }
+  return {sid, tf};
+}
+const GC = {};
+function grid(sid, tf){
+  const key=sid+'|'+(tf||''); if (GC[key]) return GC[key];
+  let name=sid, sw=null; if (sid.includes(':')) { [name, sw]=sid.split(':'); }
+  const rows=SPR[name].trim().split('\n').map(r=>r.trim());
+  const w=Math.max(...rows.map(r=>r.length));
+  let g=rows.map(r=>r.padEnd(w,'.').split('').map(c=> sw && c==='1'?sw[0] : sw && c==='2'?sw[1] : c));
+  if (tf && TF[tf].grill) g=g.map((r,y)=>r.map((c,x)=>(c!=='.'&&c!=='k'&&(x+y)%4===0)?'B':c));
+  return GC[key]=to12(g);
+}
+/* Every sprite is a 12x12 square: trim empty edges, then center. */
+function to12(g){
+  const rows=g.map((r,y)=>r.some(c=>c!=='.')?y:-1).filter(y=>y>=0), cols=[...Array(g[0].length).keys()].filter(x=>g.some(r=>r[x]!=='.'));
+  if (!rows.length) return Array.from({length:12},()=>Array(12).fill('.'));
+  const t=g.slice(rows[0],rows[rows.length-1]+1).map(r=>r.slice(cols[0],cols[cols.length-1]+1));
+  const h=t.length, w=t[0].length, S=Math.max(12,w,h), top=Math.floor((S-h)/2), left=Math.floor((S-w)/2);
+  return Array.from({length:S},(_,y)=>Array.from({length:S},(_,x)=>{ const r=t[y-top]; return r&&r[x-left]!==undefined?r[x-left]:'.'; }));
+}
+function colorOf(c, tf){ let col=PAL[c]; const t=tf&&TF[tf].tint; if (t && c!=='k') col=hexMix(col,t[0],t[1]); return col; }
+function drawGrid(ctx, g, tf, ox, oy){ g.forEach((r,y)=>r.forEach((c,x)=>{ if(c==='.') return; ctx.fillStyle=colorOf(c,tf); ctx.fillRect(ox+x,oy+y,1,1); })); }
+const hash=(x,y)=>(((x*73856093)^(y*19349663))>>>0);
+function drawBowl(ctx, cx, cy, fill){
+  for (let oy=-10;oy<=10;oy++) for (let ox=-10;ox<=10;ox++){
+    const d=Math.hypot(ox,oy); let c=null;
+    if (d<=9.6){ if (d>8.6) c='#4a3428'; else if (d>7.1) c=(oy<-3&&ox<-2)?'#e6f4fd':PAL.u; else if (d>6.3) c=PAL.U;
+      else { const h=hash(ox+20,oy+20)%9; c=PAL[h===0?fill[1]:h===1?fill[2]:fill[0]]; } }
+    else if (d<=10.4 && oy>2) c='rgba(74,52,40,0.2)';
+    if (c){ ctx.fillStyle=c; ctx.fillRect(cx+ox,cy+oy,1,1); }
+  }
+}
+const SC = {};
+function iconURL(id, tf){
+  const f=F[id], key=id+'|'+(tf||''); if (SC[key]) return SC[key];
+  const c=document.createElement('canvas'), x=c.getContext('2d');
+  if (f.form==='bowl'){ c.width=c.height=13; drawShape(x,6,6,6,{id,tf}); }
+  else if (f.holds && !SPR[f.spr||f.id]){ c.width=c.height=13; drawShape(x,6,6,6,{id,tf}); }
+  else { const r=resolve({id,tf}), g=grid(r.sid,r.tf); c.width=g[0].length; c.height=g.length; drawGrid(x,g,r.tf,0,0); }
+  return SC[key]=c.toDataURL();
+}
+function sprURL(sid){ const key='s|'+sid; if (SC[key]) return SC[key]; const g=grid(sid), c=document.createElement('canvas'); c.width=g[0].length; c.height=g.length; drawGrid(c.getContext('2d'),g,null,0,0); return SC[key]=c.toDataURL(); }
+const spr = (sid, cls='') => `<img class="px ${cls}" src="${sprURL(sid)}" alt="">`;
+const ico = (id, tf, cls='') => `<img class="px ${cls}" src="${iconURL(id,tf)}" alt="">`;
+
+/* ---------- Meal layout: no plate. Containers hold foods (one level deep), everything packs tightly,
+   drinks line up in a column, and the whole picture scales up to fill its frame. ---------- */
+const isDrink = it => F[it.id].form==='drink';
+const HOLD_BY_TF = { egg:{fried:'fried',scrambled:'blob'}, potato:{'':'spud',roasted:'spud',boiled:'spud',mashed:'mash'} };
+/* The shape a food uses when it holds other foods, or null if it can't hold anything here. */
+function canHold(it){ if (it.in!=null || isDrink(it)) return null; const f=F[it.id];
+  if (HOLD_BY_TF[f.id]) return HOLD_BY_TF[f.id][it.tf||'']||null; return f.holds||null; }
+const nextK = m => Math.max(0, ...m.items.map(i=>i.k||0)) + 1;
+const kidsOf = (m, it) => it.k==null ? [] : m.items.map((x,i)=>({it:x,i})).filter(o=>o.it.in===it.k);
+const hostOf = (m, it) => it.in==null ? null : m.items.find(x=>x.k===it.in) || null;
+function addFood(m, id, q=1, tf=null, label, into=null){
+  if (F[id].form==='drink') into=null;
+  const i=m.items.findIndex(it=>it.id===id && it.tf===tf && !it.label && !label && (it.in??null)===into);
+  if (i>=0){ m.items[i].q+=q; return i; }
+  const it={k:nextK(m),id,q,tf}; if (label) it.label=label; if (into!=null) it.in=into;
+  m.items.push(it); return m.items.length-1;
+}
+/* Seed lists: an id starting with ">" goes into the most recent food that can hold things. */
+const buildMeal = (list, eaten=false) => { const m={items:[],eaten}; let host=null;
+  list.forEach(([id,q=1,tf=null])=>{ const into=id[0]==='>'; id=id.replace('>','');
+    const i=addFood(m,id,q,tf,undefined,into?host:null); if (!into && canHold(m.items[i])) host=m.items[i].k; });
+  return m; };
+function release(m, it){ m.items.forEach(x=>{ if (x.in===it.k) delete x.in; }); }
+function describe(m){
+  return m.items.filter(it=>!hostOf(m,it)).map(it=>{ const ks=kidsOf(m,it).map(o=>itemName(o.it).toLowerCase());
+    return (it.q!==1?qLabel(it.q)+' ':'')+itemName(it).toLowerCase()+(ks.length?' with '+ks.join(' & '):''); });
+}
+
+/* Containers are drawn in code so they can grow to fit what they hold. */
+const SHAPES = {
+  bowl:     f=>({bands:['k','u','U'], fill:f.fill, hl:'#e6f4fd'}),
+  slice:    f=>({square:1, bands:['k','T','T'], fill:['t','t','c']}),
+  bun:      f=>({bands:['k','T'], fill:['t','T','c']}),
+  tortilla: f=>({wob:.04, bands:['k','t'], fill:['c','T','c']}),
+  pizza:    f=>({bands:['k','T','T'], fill:['y','r','y']}),
+  pancake:  f=>({wob:.03, bands:['k','O','T'], fill:['t','c','t']}),
+  waffle:   f=>({square:1, bands:['k','T'], fill:['t','t','t'], grid:1}),
+  bagel:    f=>({bands:['k','T'], fill:['T','t','c'], hole:.22}),
+  spud:     f=>({ell:.78, wob:.04, bands:['k','T'], fill:['t','T','c']}),
+  mash:     f=>({wob:.1, bands:['k','W'], fill:['c','w','c']}),
+  blob:     f=>({wob:.1, bands:['k','Y'], fill:['y','c','y']}),
+  fried:    f=>({wob:.1, bands:['k','W'], fill:['w','w','W'], yolk:1})
+};
+function drawShape(ctx, cx, cy, R, it){
+  const f=F[it.id], sh=SHAPES[canHold(it)](f), tf=(f.id==='egg'||f.id==='potato')?null:it.tf;
+  if (R<=7 && sh.bands.length>2) sh.bands=sh.bands.slice(0,2); /* small icons: a thin rim so the food shows */
+  const inside=(ox,oy)=>{
+    if (sh.square){ const a=Math.abs(ox), b=Math.abs(oy); return a<=R && b<=R*.9 && a+b<=R*1.7; }
+    const th=Math.atan2(oy,ox), rr=R*(1+(sh.wob||0)*(Math.sin(5*th)+.6*Math.cos(3*th))), d=Math.hypot(ox, oy/(sh.ell||1));
+    return d<=rr+.3 && !(sh.hole && Math.hypot(ox,oy)<R*sh.hole); };
+  const yr=Math.max(2,R*.35), yx=-R*.25, yy=-R*.2;
+  for (let oy=-R-2;oy<=R+3;oy++) for (let ox=-R-2;ox<=R+2;ox++){
+    let col=null;
+    if (!inside(ox,oy)){ if (oy>0 && inside(ox,oy-2) && !(sh.hole && Math.hypot(ox,oy)<R*sh.hole+1)) col='rgba(74,52,40,0.18)'; }
+    else {
+      let e=0; while (e<sh.bands.length && [[1,0],[-1,0],[0,1],[0,-1]].every(([a,b])=>inside(ox+a*(e+1),oy+b*(e+1)))) e++;
+      let c; if (e<sh.bands.length) c=sh.bands[e];
+      else if (sh.grid) c=((ox+40)%3===0||(oy+40)%3===0)?'T':'t';
+      else { const h=hash(ox+40,oy+40)%7; c=h===0?sh.fill[1]:h===1?sh.fill[2]:sh.fill[0]; }
+      col=colorOf(c,tf);
+      if (sh.hl && e>=1 && e<sh.bands.length-1 && oy<-R*.3 && ox<-R*.2) col=sh.hl;
+      if (sh.yolk){ const d=Math.hypot(ox-yx,oy-yy); if (d<=yr) col = d>yr-1?PAL.k: (ox-yx<-yr*.3&&oy-yy<-yr*.3)?PAL.c:PAL.y; }
+    }
+    if (col){ ctx.fillStyle=col; ctx.fillRect(cx+ox,cy+oy,1,1); }
+  }
+  return sh.bands.length;
+}
+/* Every leaf food gets the same 12x12 square (on a 13px grid), so all of them are the same size and equally easy to tap.
+   A container's size and arrangement depend only on how many foods it holds. */
+const CELL=13, MAX_KIDS=7, MAX_LEAVES=12, MAX_DRINKS=6;
+const HOST_SIZE=[13,22,32,34,36,40,42,46];
+const HOST_SLOTS=[[],[[0,0]],[[-7,0],[7,0]],[[0,-6],[-7,5],[7,5]],[[-7,-7],[7,-7],[-7,7],[7,7]],
+  [[0,0],[-9,-8],[9,-8],[-9,8],[9,8]],[[-12,-6],[0,-6],[12,-6],[-12,6],[0,6],[12,6]],
+  [[0,0],[12,0],[6,10],[-6,10],[-12,0],[-6,-10],[6,-10]]];
+function drawLeaf(ctx, o, x, y, boxes){
+  const f=F[o.it.id];
+  if (canHold(o.it) && (f.form==='bowl' || !SPR[(f.spr||f.id).split(':')[0]])){ drawShape(ctx, x+6, y+6, 6, o.it); boxes.push({i:o.i,x,y,w:CELL,h:CELL}); return; }
+  const r=resolve(o.it), g=grid(r.sid,r.tf), w=g[0].length, h=g.length, two=o.it.q>1;
+  const bx=x+Math.floor((CELL-w)/2), by=y+Math.floor((CELL-h)/2);
+  if (two) drawGrid(ctx,g,r.tf,bx-1,by-2);
+  drawGrid(ctx,g,r.tf,bx+(two?1:0),by+(two?1:0));
+  boxes.push({i:o.i,x,y,w:CELL,h:CELL});
+}
+function drawHost(ctx, m, o, x, y, boxes){
+  const kids=kidsOf(m,o.it).slice(0,MAX_KIDS), S=HOST_SIZE[kids.length], cx=x+Math.floor(S/2), cy=y+Math.floor(S/2);
+  drawShape(ctx, cx, cy, Math.floor(S/2)-1, o.it); boxes.push({i:o.i,x,y,w:S,h:S});
+  HOST_SLOTS[kids.length].forEach(([dx,dy],j)=>drawLeaf(ctx,kids[j],cx+dx-6,cy+dy-6,boxes));
+}
+/* Layout: containers with food on them in a row, then a grid of single foods, then a column of drinks. */
+function layoutMeal(m){
+  const all=m.items.map((it,i)=>({it,i}));
+  const top=all.filter(o=>!isDrink(o.it) && !hostOf(m,o.it));
+  const hosts=top.filter(o=>canHold(o.it) && kidsOf(m,o.it).length).sort((a,b)=>kidsOf(m,b.it).length-kidsOf(m,a.it).length);
+  const leaves=top.filter(o=>!hosts.includes(o)).slice(0,MAX_LEAVES), drinks=all.filter(o=>isDrink(o.it)).slice(0,MAX_DRINKS);
+  const sizes=hosts.map(o=>HOST_SIZE[Math.min(MAX_KIDS,kidsOf(m,o.it).length)]);
+  const hostH=Math.max(0,...sizes);
+  const rows = hostH ? Math.max(1,Math.floor(hostH/CELL)) : (leaves.length+drinks.length<=4 ? 1 : 2);
+  const Hc = Math.max(hostH, Math.min(rows, Math.max(leaves.length, drinks.length, 1))*CELL);
+  const out=[]; let x=2;
+  hosts.forEach((o,j)=>{ out.push({o,x,y:2+Math.floor((Hc-sizes[j])/2),host:true}); x+=sizes[j]+2; });
+  const place=(list)=>{ if (!list.length) return; const r=Math.min(rows,list.length), cols=Math.ceil(list.length/r), y0=2+Math.floor((Hc-r*CELL)/2);
+    list.forEach((o,j)=>out.push({o,x:x+Math.floor(j/r)*CELL,y:y0+(j%r)*CELL,host:!!canHold(o.it)})); x+=cols*CELL+2; };
+  place(leaves); const dx0=x; if (drinks.length) x+=2; const dstart=out.length; place(drinks);
+  if (!out.length) return {W:28,H:28,items:[],empty:true};
+  return {W:x+2, H:Hc+6, items:out};
+}
+function drawMeal(ctx, m, opt={}){
+  const L=opt.layout||layoutMeal(m), boxes=[];
+  ctx.clearRect(0,0,L.W,L.H);
+  if (L.empty){ ctx.fillStyle='rgba(74,52,40,0.25)'; for (let a=0;a<64;a+=2){ const t=a/64*Math.PI*2; ctx.fillRect(Math.round(14+Math.cos(t)*11),Math.round(14+Math.sin(t)*11),1,1); } }
+  L.items.forEach(({o,x,y,host})=> host ? drawHost(ctx,m,o,x,y,boxes) : drawLeaf(ctx,o,x,y,boxes));
+  if (opt.sel!=null){ const bs=boxes.filter(b=>b.i===opt.sel); if (bs.length){
+    const b=bs[0], x0=b.x-1, y0=b.y-1, x1=b.x+b.w, y1=b.y+b.h;
+    ctx.fillStyle='#ec5f7a'; for(let x=x0;x<=x1;x+=2){ ctx.fillRect(x,y0,1,1); ctx.fillRect(x,y1,1,1); } for(let y=y0;y<=y1;y+=2){ ctx.fillRect(x0,y,1,1); ctx.fillRect(x1,y,1,1); } } }
+  return boxes;
+}
+function mealCanvas(m, opt={}, cv){ const L=layoutMeal(m); cv=cv||document.createElement('canvas'); cv.width=L.W; cv.height=L.H; const boxes=drawMeal(cv.getContext('2d'), m, {...opt, layout:L}); return {cv, boxes}; }
+const PC = {};
+function mealURL(m){ const key=JSON.stringify(m.items); if (PC[key]) return PC[key]; const c=mealCanvas(m).cv; return PC[key]={url:c.toDataURL(),W:c.width,H:c.height}; }
+/* Meal pictures: fixed pixel scale k; they only shrink when they would not fit their box. */
+const plate = (m, cls='pl', k=2) => { const r=mealURL(m); return `<span class="plbox ${cls}"><img class="px" src="${r.url}" style="width:${r.W*k}px;height:${r.H*k}px" alt=""></span>`; };
+
+/* ---------- Nutrition ---------- */
+function itemName(it){ const f=F[it.id]; if (it.label) return it.label; if (!it.tf) return f.name; return TF[it.tf].l+' '+f.name.toLowerCase(); }
+function nut(items){
+  const o={kcal:0,p:0,f:0,c:0,gs:{}};
+  items.forEach(it=>{ const f=F[it.id], a=(it.tf&&TF[it.tf].add)||{};
+    o.kcal+=(f.kcal+(a.kcal||0))*it.q; o.p+=f.p*it.q; o.f+=(f.f+(a.f||0))*it.q; o.c+=f.c*it.q;
+    for (const k in f.gs) o.gs[k]=(o.gs[k]||0)+f.gs[k]*it.q; });
+  return o;
+}
+const fmt = n => Math.round(n).toLocaleString('en-US');
+const qLabel = q => (q===.5?'½':q%1? Math.floor(q)+'½' : q)+'×';
+const esc = s => String(s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function pipsHTML(gs, eatenGs){ return GROUPS.map(g=>{ const e=(eatenGs||gs)[g.k]||0, a=gs[g.k]||0; let p=''; for(let i=0;i<g.t;i++) p+=`<i class="${e>=i+.5?'on':a>=i+.5?'plan':''}"></i>`; return `<div class="grp" title="${g.l}: ${Math.round(e*10)/10} of ${g.t} servings">${spr(g.icon)}<div class="pips">${p}</div></div>`; }).join(''); }
+
+/* ---------- Seed data ---------- */
+const T = {
+ breakfast:[
+  [['oatmeal'],['>blueberries'],['>banana',1,'sliced'],['coffee']],
+  [['pancake'],['>blueberries'],['>banana',1,'sliced'],['>strawberry',1,'sliced'],['coffee'],['juice']],
+  [['bread',1,'toasted'],['>avocado',1,'mashed'],['>egg',1,'fried'],['coffee'],['water']],
+  [['yogurt'],['>strawberry',1,'sliced'],['>granola'],['juice']],
+  [['egg',2,'scrambled'],['>ham',1,'chopped'],['>cheese',1,'grated'],['>tomato',1,'chopped'],['bread',1,'toasted'],['coffee']]],
+ lunch:[
+  [['bread'],['>ham'],['>cheese'],['>lettuce'],['>tomato',1,'sliced'],['apple'],['water']],
+  [['salad'],['>chicken',1,'chopped'],['>tomato',1,'chopped'],['>avocado',1,'sliced'],['water']],
+  [['tortilla'],['>rice'],['>beans'],['>cheese',1,'grated'],['>tomato',1,'chopped'],['juice']],
+  [['pizza'],['>ham',1,'chopped'],['>tomato',1,'sliced'],['>broccoli',1,'chopped'],['salad'],['water']]],
+ dinner:[
+  [['salmon',1,'grilled'],['rice'],['broccoli',1,'steamed']],
+  [['steak',1,'grilled'],['potato',1,'roasted'],['>cheese',1,'grated'],['>broccoli',1,'chopped'],['carrot',1,'roasted'],['water']],
+  [['pasta'],['>tomato',1,'chopped'],['>cheese',1,'grated'],['salad'],['water']],
+  [['bun'],['>patty',1,'grilled'],['>cheese'],['>lettuce'],['>tomato',1,'sliced'],['potato',1,'fried'],['milk']]],
+ snacks:[[['banana']],[['cookie',2],['milk']],[['bagel'],['>peanut'],['>banana',1,'sliced']],[['almonds'],['apple']]]
+};
+function seedDay(seed, eaten){ const d={}; SLOTS.forEach(([s],i)=>{ const L=T[s]; d[s]=buildMeal(L[(seed+i*3)%L.length], eaten); }); return d; }
+const blankMeal = () => ({items:[],eaten:false});
+const blank = () => ({breakfast:blankMeal(),lunch:blankMeal(),dinner:blankMeal(),snacks:blankMeal()});
+function seed(){
+  const days={};
+  for (let o=-6;o<=-1;o++) days[o]=seedDay(o+10,true);
+  days[-3]=blank(); days[-3].breakfast=buildMeal(T.breakfast[2],true); days[-3].rest=true;
+  days[0]={breakfast:buildMeal(T.breakfast[0],true),lunch:buildMeal(T.lunch[0],true),dinner:buildMeal(T.dinner[3]),snacks:blankMeal()};
+  days[1]=blank(); days[1].breakfast=buildMeal(T.breakfast[1]);
+  return {v:5,days,sel:0,streakBase:6,best:23,tokens:1,comebacks:2,goals:{kcal:2000,p:100},
+    saved:[{name:'Sunday oats',m:buildMeal(T.breakfast[0])},{name:'Ham & cheese',m:buildMeal(T.lunch[0])},{name:'Burger night',m:buildMeal(T.dinner[3])}],
+    cheered:{},copied:1,shared:2,vis:'friends',following:{maya:1,theo:1,priya:1,sam:1},followers:12};
+}
+const KEY='pwf-concept-v5';
+let S; try { S=JSON.parse(localStorage.getItem(KEY)); } catch(e) {}
+if (!S || S.v!==5) S=seed();
+function save(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {} }
+
+const day = o => S.days[o] || (S.days[o]=blank());
+const mealsOf = o => SLOTS.map(([s])=>day(o)[s]);
+const isPlanned = o => ['breakfast','lunch','dinner'].every(s=>day(o)[s].items.length);
+const isComplete = o => isPlanned(o) && mealsOf(o).every(m=>!m.items.length || m.eaten);
+function streak(){ let n=S.streakBase; for(let o=-6;o<=-1;o++){ if (isComplete(o)) n++; else if (!day(o).rest) n=0; } if (isComplete(0)) n++; return n; }
+const comeback = () => !isComplete(-1) && !day(-1).rest;
+const dateOf = o => { const d=new Date(); d.setDate(d.getDate()+o); return d; };
+const wd = (o, len=3) => o===0?'Today':dateOf(o).toLocaleDateString('en-US',{weekday:'short'}).slice(0,len);
+
+/* ---------- Social seed ---------- */
+const PEOPLE = {
+  maya:{name:'Maya',mascot:'strawberry',seed:3,streak:17},
+  theo:{name:'Theo',mascot:'avocado',seed:7,streak:0},
+  priya:{name:'Priya',mascot:'egg_fried',seed:1,streak:41},
+  sam:{name:'Sam',mascot:'pizza',seed:5,streak:9}
+};
+const POSTS = [
+ {id:'p1',who:'maya',slot:'breakfast',ago:'1h',note:'Post-run brunch. The berries were from the market.',m:buildMeal([['egg',2,'scrambled'],['>ham',1,'chopped'],['>cheese',1,'grated'],['bread',1,'toasted'],['strawberry'],['coffee'],['water']]),cheers:6},
+ {id:'p2',who:'priya',slot:'lunch',ago:'3h',note:'Day 3 of my own protein guide. Still cozy.',m:buildMeal([['salad'],['>chicken',1,'chopped'],['>avocado',1,'sliced'],['>egg',1,'boiled'],['water']]),cheers:4},
+ {id:'p3',who:'sam',slot:'dinner',ago:'yesterday',note:'Burger night, no regrets.',m:buildMeal(T.dinner[3]),cheers:11},
+ {id:'p4',who:'maya',slot:'snacks',ago:'yesterday',note:'Yogurt with everything in it.',m:buildMeal([['yogurt'],['>blueberries'],['>granola'],['>banana',1,'sliced']]),cheers:9}
+];
+const GUIDES = [
+ {id:'g1',title:'Cozy protein breakfasts',by:'priya',meals:[['Eggs on toast',[['bread',1,'toasted'],['>egg',2,'fried'],['>avocado',1,'mashed']]],['Berry yogurt',[['yogurt'],['>blueberries'],['>almonds']]],['Omelette & toast',[['egg',2,'scrambled'],['>ham',1,'chopped'],['>cheese',1,'grated'],['bread',1,'toasted']]]]},
+ {id:'g2',title:'Five-minute lunches',by:'sam',meals:[['Bean bowl',[['rice'],['>beans'],['>tomato',1,'chopped'],['>avocado',1,'sliced']]],['Snack plate',[['cheese',1,'grated'],['apple',1,'chopped'],['almonds']]],['Open-face sandwich',[['bread',1,'toasted'],['>ham'],['>cheese'],['>lettuce'],['apple'],['milk']]]]},
+ {id:'g3',title:'A rainbow week',by:'maya',meals:[['Red',[['pasta'],['>tomato',1,'chopped'],['strawberry']]],['Orange',[['carrot',1,'roasted'],['orange'],['salmon',1,'grilled']]],['Green',[['salad'],['>broccoli',1,'chopped'],['>avocado',1,'sliced'],['tofu',1,'grilled']]]]}
+].map(g=>({...g, meals:g.meals.map(([n,l])=>[n,buildMeal(l)])}));
+
+/* ---------- Rendering ---------- */
+const $ = id => document.getElementById(id);
+let tab='today';
+
+function renderHud(){
+  const all=[], eaten=[];
+  mealsOf(S.sel).forEach(m=>{ all.push(...m.items); if (m.eaten) eaten.push(...m.items); });
+  const A=nut(all), E=nut(eaten);
+  const bars=[['Cal','kcal',S.goals.kcal,'--butter',''],['Protein','p',S.goals.p,'--berry','g'],['Carbs','c',250,'--mint','g'],['Fat','f',70,'--sky','g']];
+  const segs=(e,a,t)=>{ let h=''; for(let i=0;i<16;i++){ const cut=(i+.5)/16*t; h+=`<i class="${e>=cut?'on':a>=cut?'plan':''}"></i>`; } return h; };
+  const st=streak(), cb=comeback()&&!isComplete(0);
+  $('hud').innerHTML = `
+   <div class="hud-top"><div class="brand">play<span>with</span>food</div>
+    <button class="streak ${cb?'cb':''}" data-act="tab" data-tab="me" aria-label="${st} day streak">${spr('coffee')}${cb?'Comeback day':st}</button></div>
+   <div class="bars">${bars.map(([l,k,t,c,u])=>`<div class="bar" style="--c:var(${c})"><div class="bar-h"><b>${l}</b><span>${fmt(E[k])}${A[k]>E[k]?` <span style="opacity:.7">+${fmt(A[k]-E[k])}</span>`:''} / ${fmt(t)}${u}</span></div><div class="seg">${segs(E[k],A[k],t)}</div></div>`).join('')}</div>
+   <div class="groups">${pipsHTML(A.gs, E.gs)}</div>`;
+}
+
+function banner(){
+  const o=S.sel, st=streak();
+  if (o===0){
+    if (comeback()){
+      if (isComplete(0)) return `<div class="banner win">${spr('star')}<span>Comeback complete. That's the hard day, and you did it. Your streak starts again.</span></div>`;
+      return `<div class="banner cb">${spr('coffee')}<span>Yesterday slipped by, and that's fine. Today is a comeback day: finish it for a comeback star.</span></div>`;
+    }
+    if (isComplete(0)) return `<div class="banner win">${spr('star')}<span>Day complete. ${st}-day streak. Your best is ${S.best}.</span></div>`;
+    if (isPlanned(0)){ const left=SLOTS.filter(([s])=>day(0)[s].items.length&&!day(0)[s].eaten).map(([,l])=>l.toLowerCase()); return `<div class="banner">${spr('coffee')}<span>Fully planned. Check off ${left.join(' and ')} to make your streak ${st+1}.</span></div>`; }
+    return `<div class="banner">${spr('egg_fried')}<span>Add breakfast, lunch and dinner to plan your day.</span></div>`;
+  }
+  if (o>0) return isPlanned(o) ? `<div class="banner win">${spr('star')}<span>${o===1?'Tomorrow':'This day'} is fully planned. That earned a rest day for your streak.</span></div>`
+    : `<div class="banner">${spr('star')}<span>Planning ahead. Plan all three meals to earn a rest day (you have ${S.tokens} of 2).</span></div>`;
+  if (day(o).rest) return `<div class="banner cb">${spr('coffee')}<span>A rest day covered this one, so your streak kept going.</span></div>`;
+  return isComplete(o) ? `<div class="banner">${spr('star')}<span>A complete day. Tap a meal to look back.</span></div>` : `<div class="banner">${spr('mystery')}<span>This day wasn't finished.</span></div>`;
+}
+
+function vToday(){
+  let h=`<div class="week">`;
+  for (let o=-6;o<=1;o++){ const stc=isComplete(o)?'complete':day(o).rest?'rest':isPlanned(o)?'planned':mealsOf(o).some(m=>m.items.length)?'partial':'';
+    h+=`<button class="dchip ${o===S.sel?'sel':''} ${o===0?'today':''}" data-act="day" data-o="${o}"><span>${wd(o)}</span><b>${dateOf(o).getDate()}</b><i class="st ${stc}"></i></button>`; }
+  h+=`</div>`+banner();
+  const d=day(S.sel);
+  SLOTS.forEach(([s,l])=>{ const m=d[s], empty=!m.items.length, n=nut(m.items);
+    h+=`<article class="meal ${empty?'empty':''} ${m.eaten&&!empty?'eaten':''}" data-act="open" data-slot="${s}">
+      ${plate(m)}
+      <div class="meal-b"><div class="meal-h"><h3>${l}</h3>${empty?'':`<span class="kcal">${fmt(n.kcal)} cal</span>`}</div>
+      ${empty?`<span class="hint">+ Add ${l.toLowerCase()}</span>`:`<p class="meal-items">${esc(describe(m).join(', '))}</p>
+      <div class="meal-a">${m.eaten?`<button class="chip go" data-act="eat" data-slot="${s}">Eaten ✓</button>`:`<button class="chip" data-act="eat" data-slot="${s}">Ate it</button>`}<button class="chip soft" data-act="share" data-slot="${s}">Share</button></div>`}
+      </div></article>`; });
+  h+=`<button class="linkbtn" data-act="shareday">Share this whole day</button>`;
+  return h;
+}
+
+function vFeed(){
+  let h=`<div class="nudge"><span class="ava">${spr('avocado')}</span><span>Theo missed yesterday and is on a comeback day.</span><button class="chip ${S.cheered.theo?'cheered':''}" data-act="cheer" data-p="theo">${S.cheered.theo?'Cheered':'Cheer'}</button></div>`;
+  h+=`<div class="sec-h"><h2>Guides</h2><span>meals to borrow</span></div><div class="guides">`;
+  GUIDES.forEach(g=>{ h+=`<button class="guide" data-act="guide" data-g="${g.id}"><div class="gp">${g.meals.map(p=>plate(p[1],'',1)).join('')}</div><strong>${g.title}</strong><small>by ${PEOPLE[g.by].name} · ${g.meals.length} meals</small></button>`; });
+  h+=`</div><div class="sec-h"><h2>Following</h2><span>${Object.keys(S.following).length} following · ${S.followers} followers</span></div>`;
+  POSTS.forEach(p=>{ const u=PEOPLE[p.who], n=nut(p.m.items), c=!!S.cheered[p.id];
+    h+=`<article class="post"><button class="who" data-act="friend" data-who="${p.who}"><span class="ava">${spr(u.mascot)}</span><span><b>${u.name}</b><small>${SL[p.slot].toLowerCase()} · ${p.ago}</small></span></button>
+     <div class="post-body">${plate(p.m)}<div><p class="post-note">${p.note}</p><div class="mini-stats"><span>${fmt(n.kcal)} cal</span><span>${fmt(n.p)}g protein</span><span>${fmt(n.c)}g carbs</span><span>${fmt(n.f)}g fat</span></div><div class="mini-groups groups">${pipsHTML(n.gs)}</div></div></div>
+     <div class="post-a"><button class="chip ${c?'cheered':''}" data-act="cheer" data-p="${p.id}">${c?'Cheered':'Cheers'}</button><button class="chip soft" data-act="copy" data-p="${p.id}">Add to my day</button><span class="count">${p.cheers+(c?1:0)} cheers</span></div></article>`; });
+  return h;
+}
+
+const BADGES = () => { const st=streak(); return [
+  ['egg_fried','First meal',1,1],['coffee','7-day streak',Math.min(st,7),7],['cookie','30-day streak',Math.min(st,30),30],
+  ['star','Planner',isPlanned(1)?1:0,1],['strawberry','Rainbow day',GROUPS.every(g=>(nut(mealsOf(0).flatMap(m=>m.items)).gs[g.k]||0)>=g.t)?1:0,1],
+  ['glass:uU','Comeback',Math.min(S.comebacks,3),3],['pizza','Borrowed 3 meals',Math.min(S.copied,3),3],['bun_top','Shared 5 meals',Math.min(S.shared,5),5]]; };
+
+function vMe(){
+  const st=streak();
+  let h=`<div class="me-card"><span class="ava">${spr('coffee')}</span><div><div class="big">${st}<small> day streak</small></div><div class="sub">Best ${S.best} days · ${Object.keys(S.following).length} following · ${S.followers} followers</div></div></div>`;
+  h+=`<div class="rowcard"><div class="row">Rest days<div class="tokens">${[0,1].map(i=>`<i class="${i<S.tokens?'on':''}"></i>`).join('')}</div></div>
+    <div class="sub">Plan a day ahead to earn one, up to 2. A missed day spends one, so your streak keeps going. With none left, the next day becomes a comeback day.</div>
+    <button class="linkbtn" data-act="demo-cb" style="justify-self:start;padding:0">Preview a comeback day</button></div>`;
+  h+=`<div class="sec-h"><h2>Last five weeks</h2><span>complete · rest day</span></div><div class="cal">`;
+  for (let o=-34;o<=0;o++){ let c='';
+    if (o>=-6) c=isComplete(o)?'c':day(o).rest?'r':isPlanned(o)?'p':''; else if (o>=-6-S.streakBase) c='c'; else c=(o===-20?'r':(o*7)%5===0?'':'c');
+    h+=`<i class="${c} ${o===0?'t':''}" title="${dateOf(o).toDateString()}"></i>`; }
+  const B=BADGES();
+  h+=`</div><div class="sec-h"><h2>Rewards</h2><span>${B.filter(b=>b[2]>=b[3]).length} of ${B.length}</span></div><div class="badges">`;
+  B.forEach(([ic,l,v,t])=>{ const got=v>=t; h+=`<div class="badge ${got?'':'locked'}"><span class="medal">${spr(ic)}</span>${l}<small>${got?'earned':v+' / '+t}</small></div>`; });
+  h+=`</div><div class="sec-h"><h2>Goals</h2></div><div class="rowcard">
+    <div class="row">Daily calories<div class="stepper"><button data-act="goal" data-k="kcal" data-d="-100" aria-label="Less">−</button>${fmt(S.goals.kcal)}<button data-act="goal" data-k="kcal" data-d="100" aria-label="More">+</button></div></div>
+    <div class="row">Protein<div class="stepper"><button data-act="goal" data-k="p" data-d="-10" aria-label="Less">−</button>${S.goals.p}g<button data-act="goal" data-k="p" data-d="10" aria-label="More">+</button></div></div>
+    <div class="row">Food groups<span class="sub">2 fruit · 3 veg · 6 grain · 5 protein · 3 dairy</span></div></div>`;
+  h+=`<div class="sec-h"><h2>Saved meals</h2><span>${S.saved.length}</span></div><div class="rowcard">`;
+  S.saved.forEach(s=>{ h+=`<div class="saved">${plate(s.m,'',1)}<div><b>${esc(s.name)}</b><small>${fmt(nut(s.m.items).kcal)} cal · ${s.m.items.length} foods</small></div></div>`; });
+  h+=`</div><div class="sec-h"><h2>Who sees my meals</h2></div><div class="rowcard"><div class="row">New meals<div class="seg-ctl">${[['me','Just me'],['friends','Followers'],['public','Anyone']].map(([k,l])=>`<button class="${S.vis===k?'on':''}" data-act="vis" data-v="${k}">${l}</button>`).join('')}</div></div><div class="sub">Followers see everything: your meals, calories, macros and daily history. They can add any of your meals to their own day.</div></div>`;
+  return h;
+}
+
+function renderTabs(){
+  const t=(k,l,ic)=>`<button class="tab ${tab===k?'on':''}" data-act="tab" data-tab="${k}">${spr(ic)}${l}</button>`;
+  $('tabs').innerHTML = t('today','Today','egg_fried')+t('plan','Plan','star')+`<button class="plus" data-act="quickadd" aria-label="Add a meal">+</button>`+t('feed','Friends','pizza')+t('me','Me','coffee');
+}
+function render(){
+  renderHud(); renderTabs();
+  $('view').innerHTML = tab==='feed'?vFeed(): tab==='me'?vMe(): vToday();
+  save();
+}
+
+/* ---------- Sheets ---------- */
+function openSheet(html, tall){ const s=$('sheet'); s.className='sheet'+(tall?' tall':''); s.innerHTML=`<div class="grab"></div>`+html; s.hidden=false; $('scrim').hidden=false; }
+function closeSheet(){ $('sheet').hidden=true; $('scrim').hidden=true; B=null; render(); }
+
+/* Meal builder: tap foods to add them. Select a bowl, bread, tortilla or cooked egg and new foods go on it. */
+let B=null;
+function openBuilder(slot){
+  B={slot,sel:null,cat:'recent',q:'',hop:-1};
+  openSheet(`<div class="s-head"><h2 id="bTitle"></h2><button class="chip go" data-act="close">Done</button></div>
+   <div class="b-top"><div class="plbox" style="width:156px"><canvas class="px b-plate" id="bPlate" width="28" height="28"></canvas></div><div class="b-items" id="bItems"></div></div>
+   <label class="search"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="8" height="8" fill="none" stroke="currentColor" stroke-width="2"/><rect x="10" y="10" width="4" height="4" fill="currentColor"/></svg><input id="bSearch" placeholder="Search foods" autocomplete="off"></label>
+   <div class="cats" id="bCats"></div><div class="grid" id="bGrid"></div><div class="swipe-hint">swipe the grid to change category</div>
+   <div class="b-foot" id="bFoot"></div>`, true);
+  $('bSearch').addEventListener('input', e=>{ B.q=e.target.value.trim().toLowerCase(); renderGrid(); });
+  let sx=0, sy=0; const g=$('bGrid');
+  g.addEventListener('touchstart', e=>{ sx=e.touches[0].clientX; sy=e.touches[0].clientY; }, {passive:true});
+  g.addEventListener('touchend', e=>{ const dx=e.changedTouches[0].clientX-sx, dy=e.changedTouches[0].clientY-sy;
+    if (Math.abs(dx)>50 && Math.abs(dy)<40 && !B.q){ const i=CATS.findIndex(c=>c[0]===B.cat); B.cat=CATS[(i+(dx<0?1:-1)+CATS.length)%CATS.length][0]; renderCats(); renderGrid(); } });
+  const cv=$('bPlate');
+  cv.addEventListener('click', e=>{ const r=cv.getBoundingClientRect(), p=[(e.clientX-r.left)*cv.width/r.width, (e.clientY-r.top)*cv.height/r.height];
+    let hit=null; for (let k=lastBoxes.length-1;k>=0;k--){ const b=lastBoxes[k]; if (p[0]>=b.x&&p[0]<b.x+b.w&&p[1]>=b.y&&p[1]<b.y+b.h){ hit=b; break; } }
+    B.sel = hit ? (B.sel===hit.i?null:hit.i) : null; renderBuilder(); });
+  renderBuilder(); renderCats(); renderGrid();
+}
+const curMeal = () => day(S.sel)[B.slot];
+let lastBoxes=[];
+function editorHTML(m, i){
+  const it=m.items[i], f=F[it.id], ni=nut([it]), kids=kidsOf(m,it);
+  let h=`<div class="b-edit"><div class="b-edit-h"><button class="back" data-act="desel">‹ Back</button><button class="linkbtn" data-act="rm" style="padding:0">Remove</button></div>
+    <div class="b-edit-h"><strong>${ico(it.id,it.tf)} ${esc(itemName(it))}</strong><span class="kcal">${fmt(ni.kcal)} cal · ${fmt(ni.p)}g protein</span></div>
+    <div class="stepper"><button data-act="qty" data-d="-0.5" aria-label="Less">−</button><span>${qLabel(it.q)} ${f.serv}</span><button data-act="qty" data-d="0.5" aria-label="More">+</button></div>
+    ${f.tf.length?`<div class="tfs">${['', ...f.tf].map(t=>`<button class="tf ${(it.tf||'')===t?'on':''}" data-act="tf" data-t="${t}">${ico(it.id,t||null)}${t?TF[t].l:'As is'}</button>`).join('')}</div>`:''}`;
+  if (canHold(it)) h+=`<p class="arr-tip">Tap foods below to put them on the ${esc(itemName(it).toLowerCase())}.</p>${kids.length?`<div class="layers">On it: ${kids.map(o=>`<button class="it" data-act="pick" data-i="${o.i}">${ico(o.it.id,o.it.tf)}${esc(itemName(o.it))}</button>`).join('')}</div>`:''}`;
+  else if (!isDrink(it) && !kids.length){ const hosts=m.items.map((x,j)=>({x,j})).filter(o=>o.j!==i && canHold(o.x));
+    if (hosts.length) h+=`<div class="layers">On: <button class="tf ${it.in==null?'on':''}" data-act="puton" data-k="">Plate</button>${hosts.map(o=>`<button class="tf ${it.in===o.x.k?'on':''}" data-act="puton" data-k="${o.x.k}">${ico(o.x.id,o.x.tf)}${esc(itemName(o.x))}</button>`).join('')}</div>`; }
+  return h+`</div>`;
+}
+function chipsHTML(m){
+  const chip=(it,i,host)=>`<button class="it ${B.sel===i?'sel':''} ${B.hop===i?'hop':''}" data-act="pick" data-i="${i}">${ico(it.id,it.tf)}${it.q!==1?qLabel(it.q)+' ':''}${esc(itemName(it))}${host?` <span class="in">on ${esc(itemName(host).toLowerCase())}</span>`:''}</button>`;
+  let h=''; m.items.forEach((it,i)=>{ if (hostOf(m,it)) return; h+=chip(it,i); kidsOf(m,it).forEach(o=>{ h+=chip(o.it,o.i,it); }); });
+  return h;
+}
+function renderBuilder(){
+  const m=curMeal(), n=nut(m.items);
+  $('bTitle').textContent = SL[B.slot]+' · '+(S.sel===0?'today':S.sel===1?'tomorrow':dateOf(S.sel).toLocaleDateString('en-US',{weekday:'long'}));
+  if (B.sel!=null && !m.items[B.sel]) B.sel=null;
+  $('bItems').innerHTML = B.sel!=null ? editorHTML(m, B.sel) : m.items.length ? chipsHTML(m) : `<p class="b-empty">An empty plate. Tap foods below to add them. Tap a bowl, bread or egg on the plate first to put things on it.</p>`;
+  const cv=$('bPlate'); lastBoxes=mealCanvas(m, {sel:B.sel}, cv).boxes; const k=Math.min(2.6, 156/cv.width, 117/cv.height); cv.style.width=cv.width*k+'px'; cv.style.height=cv.height*k+'px';
+  if (B.hop>=0){ cv.classList.remove('bump'); void cv.offsetWidth; cv.classList.add('bump'); }
+  $('bFoot').innerHTML = `<span>${fmt(n.kcal)} cal · ${fmt(n.p)}g P · ${fmt(n.c)}g C · ${fmt(n.f)}g F</span>${m.items.length?`<button class="chip" data-act="savemeal">Save meal</button>`:''}`;
+  B.hop=-1;
+}
+function renderCats(){ $('bCats').innerHTML = CATS.map(([k,l])=>`<button class="cat ${B.cat===k&&!B.q?'on':''}" data-act="cat" data-c="${k}">${l}</button>`).join(''); const on=$('bCats').querySelector('.on'); if(on) on.scrollIntoView({block:'nearest',inline:'center'}); }
+const tile = f => `<button class="tile" data-act="add" data-id="${f.id}">${ico(f.id)}${f.name}<small>${f.serv}</small></button>`;
+function renderGrid(){
+  const g=$('bGrid'); let list;
+  if (B.q){ list=FOODS.filter(f=>f.id!=='mystery' && (f.name.toLowerCase().includes(B.q)||f.g.includes(B.q)));
+    let h=list.map(tile).join('');
+    if (!list.length) h+=`<button class="tile wide" data-act="mystery">${spr('mystery')}Add “${esc(B.q)}”<small>Not drawn yet, so it arrives under a cloche. About 150 cal until we know more.</small></button>`;
+    g.innerHTML=h; renderCats(); return; }
+  if (B.cat==='saved'){ g.innerHTML = S.saved.map((s,i)=>`<button class="tile wide" data-act="addsaved" data-i="${i}">${plate(s.m,'',1.2)}${esc(s.name)}<small>${fmt(nut(s.m.items).kcal)} cal</small></button>`).join('') || `<p class="b-empty">Saved meals show up here.</p>`; return; }
+  list = B.cat==='recent' ? RECENT.map(id=>F[id]) : FOODS.filter(f=>f.g===B.cat && f.id!=='mystery');
+  g.innerHTML = list.map(tile).join('');
+}
+function addToBuilder(list){
+  const m=curMeal(), sel=B.sel!=null?m.items[B.sel]:null, host=sel&&canHold(sel)?sel.k:null; let last=-1;
+  list.forEach(n=>{ last=addFood(m, n.id, n.q, n.tf||null, n.label, host); });
+  if (S.sel>0) m.eaten=false;
+  if (host!=null && !isDrink(m.items[last])) B.hop=last; else { B.sel=last; B.hop=last; }
+  afterChange(); renderBuilder(); renderHud();
+}
+function copyMeal(src){ return {items:src.items.map(it=>({...it})),eaten:false}; }
+function mergeInto(target, src){ const map={};
+  [...src.items].sort((a,b)=>(a.in!=null)-(b.in!=null)).forEach(it=>{ const i=addFood(target, it.id, it.q, it.tf, it.label, it.in!=null?map[it.in]??null:null); map[it.k]=target.items[i].k; }); }
+
+/* Share: a picture card for texting */
+function shareCanvas(kind, slot){
+  const meals = kind==='day' ? SLOTS.map(([s,l])=>[l,day(S.sel)[s]]) : [[SL[slot], day(S.sel)[slot]]];
+  const W=540, H=kind==='day'?700:640, c=document.createElement('canvas'); c.width=W; c.height=H; const x=c.getContext('2d');
+  x.fillStyle='#fff8ec'; x.fillRect(0,0,W,H);
+  x.fillStyle='#f7e3e3'; for (let i=0;i<W;i+=30) for (let j=0;j<H;j+=30) if (((i+j)/30)%2===0) x.fillRect(i,j,15,15);
+  x.fillStyle='#fff8ec'; x.strokeStyle='#4a3428'; x.lineWidth=6; x.beginPath(); x.roundRect(18,18,W-36,H-36,28); x.fill(); x.stroke();
+  x.imageSmoothingEnabled=false;
+  const disp = "'Pixelify Sans', ui-monospace, monospace", body="'Nunito', system-ui, sans-serif";
+  const when = S.sel===0?'today':dateOf(S.sel).toLocaleDateString('en-US',{weekday:'long'});
+  x.fillStyle='#4a3428'; x.font=`700 34px ${disp}`; x.textAlign='center';
+  x.fillText(kind==='day'?`My day, ${when}`:`${meals[0][0]}, ${when}`, W/2, 76);
+  if (kind==='day'){
+    meals.forEach(([l,m],k)=>{ const pc=mealCanvas(m).cv; const cx=k%2, cy=Math.floor(k/2), px=46+cx*232, py=104+cy*230;
+      { const k=Math.min(3.4, 216/pc.width, 162/pc.height); x.drawImage(pc, px+108-pc.width*k/2, py+81-pc.height*k/2, pc.width*k, pc.height*k); } x.font=`600 22px ${disp}`; x.fillText(l, px+108, py+192); });
+  } else {
+    const pc=mealCanvas(meals[0][1]).cv; { const k=Math.min(6, 416/pc.width, 312/pc.height); x.drawImage(pc, 270-pc.width*k/2, 252-pc.height*k/2, pc.width*k, pc.height*k); }
+    x.font=`700 18px ${body}`; x.fillStyle='#8b6f5e';
+    const names=describe(meals[0][1]); let line='', y=452; const lines=[];
+    names.forEach(n=>{ const t=line?line+' · '+n:n; if (x.measureText(t).width>440){ lines.push(line); line=n; } else line=t; }); if(line) lines.push(line);
+    lines.slice(0,3).forEach(l=>{ x.fillText(l, W/2, y); y+=26; });
+  }
+  const n=nut(meals.flatMap(([,m])=>m.items));
+  x.fillStyle='#4a3428'; x.font=`700 22px ${body}`;
+  x.fillText(`${fmt(n.kcal)} cal · ${fmt(n.p)}g protein · ${fmt(n.c)}g carbs · ${fmt(n.f)}g fat`, W/2, H-84);
+  x.font=`700 24px ${disp}`; x.fillStyle='#4a3428'; const brand='playwithfood'; const bw=x.measureText(brand).width;
+  x.textAlign='left'; x.fillText('play', W/2-bw/2, H-46); x.fillStyle='#ec5f7a'; x.fillText('with', W/2-bw/2+x.measureText('play').width, H-46); x.fillStyle='#4a3428'; x.fillText('food', W/2-bw/2+x.measureText('playwith').width, H-46);
+  return c;
+}
+function shareSheet(kind, slot){
+  const c=shareCanvas(kind, slot), url='playwithfood.app/m/'+Math.random().toString(36).slice(2,8);
+  openSheet(`<div class="s-head"><h2>Share ${kind==='day'?'your day':'this meal'}</h2><button class="chip soft" data-act="close">Close</button></div><div class="s-body">
+    <img class="share-img" id="shareImg" src="${c.toDataURL('image/png')}" alt="Picture of the meal to share">
+    <div class="share-btns"><button class="chip go" data-act="copyimg">Copy image</button><button class="chip" data-act="post">Post to followers</button></div>
+    <p class="sub" style="margin:0">To text it, copy the image or long-press it to save. In the app, this button opens your phone's share sheet.</p>
+    <div class="urlbox"><code>${url}</code><button class="chip soft" data-act="copylink" data-u="${url}">Copy link</button></div></div>`);
+  $('shareImg')._canvas=c;
+}
+
+function friendSheet(who){
+  const u=PEOPLE[who]; let cols='';
+  for (let o=-6;o<=0;o++){ const d=seedDay(u.seed+o+20,true); cols+=`<div class="hcol"><span>${wd(o,2)}</span>${['breakfast','lunch','dinner'].map(s=>plate(d[s],'',.7)).join('')}</div>`; }
+  const following=!!S.following[who];
+  openSheet(`<div class="s-head"><h2>${u.name}</h2><button class="chip soft" data-act="close">Close</button></div><div class="s-body">
+   <div class="me-card"><span class="ava">${spr(u.mascot)}</span><div><div class="big">${u.streak||'Comeback'}<small>${u.streak?' day streak':' day'}</small></div><div class="sub">Shares everything with followers</div></div></div>
+   <div class="sec-h"><h2>This week</h2><span>breakfast · lunch · dinner</span></div>
+   <div class="hist">${cols}</div>
+   <button class="chip ${following?'soft':'go'}" style="justify-self:start" data-act="follow" data-who="${who}">${following?'Following':'Follow'}</button></div>`);
+}
+function guideSheet(id){
+  const g=GUIDES.find(x=>x.id===id);
+  openSheet(`<div class="s-head"><h2>${g.title}</h2><button class="chip soft" data-act="close">Close</button></div><div class="s-body"><div class="sub">A guide by ${PEOPLE[g.by].name}</div>
+   ${g.meals.map((p,i)=>{ const n=nut(p[1].items); return `<div class="post"><div class="post-body">${plate(p[1])}<div><b style="font-family:var(--display);font-size:17px">${p[0]}</b><p class="post-note">${p[1].items.map(itemName).join(', ')}</p><div class="mini-stats"><span>${fmt(n.kcal)} cal</span><span>${fmt(n.p)}g protein</span></div></div></div><div class="post-a"><button class="chip soft" data-act="copyguide" data-g="${id}" data-i="${i}">Add to my day</button></div></div>`; }).join('')}</div>`, true);
+}
+
+/* ---------- Rewards ---------- */
+let snap=null;
+function before(){ snap={p:isPlanned(S.sel),c:isComplete(S.sel)}; }
+function afterChange(){
+  if (!snap) return; const o=S.sel, p=isPlanned(o), c=isComplete(o);
+  if (o===0 && c && !snap.c){ if (comeback()){ S.comebacks++; celebrate('star','Comeback complete. Fresh streak started.'); } else celebrate('star', `Day complete. Streak: ${streak()} days.`); }
+  else if (p && !snap.p){
+    if (o>0 && !day(o).tokenGiven){ day(o).tokenGiven=true; const had=S.tokens; S.tokens=Math.min(2,S.tokens+1); celebrate('star', had<2?'Planned ahead. You earned a rest day.':'Planned ahead. Your rest days are full.'); }
+    else if (o<=0) celebrate('star','Fully planned. Now go enjoy it.');
+  }
+  snap={p,c};
+}
+let tt;
+function toast(icon, msg){ const t=$('toast'); t.innerHTML=spr(icon)+`<span>${msg}</span>`; t.hidden=false; clearTimeout(tt); tt=setTimeout(()=>t.hidden=true, 2600); }
+function celebrate(icon, msg){
+  toast(icon,msg);
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const c=$('confetti'), cols=['--berry','--butter','--mint','--sky','--oat'];
+  c.innerHTML=Array.from({length:36},(_,i)=>`<i style="left:${Math.random()*100}%;background:var(${cols[i%5]});animation-delay:${Math.random()*.4}s"></i>`).join('');
+  setTimeout(()=>c.innerHTML='', 2000);
+}
+
+/* ---------- Events ---------- */
+function addMealToDay(slot, src, who){
+  const d=day(S.sel); before();
+  const target=d[slot].items.length ? (SLOTS.find(([s])=>!d[s].items.length)||['snacks'])[0] : slot;
+  mergeInto(d[target], src); d[target].eaten=false; S.copied++; afterChange();
+  toast(PEOPLE[who]?.mascot||'star', `Added to your ${SL[target].toLowerCase()}${S.sel===0?' today':''}.`);
+}
+document.addEventListener('click', e=>{
+  const el=e.target.closest('[data-act]'); if (!el) return;
+  const card=el.closest('.meal'); if (card && card.dataset.swiped){ delete card.dataset.swiped; return; }
+  const a=el.dataset.act, ds=el.dataset;
+  switch(a){
+    case 'tab': if (ds.tab==='plan'){ tab='today'; S.sel=1; } else { tab=ds.tab; if(tab==='today') S.sel=0; } closeSheetIfOpen(); render(); $('view').scrollTop=0; break;
+    case 'day': S.sel=+ds.o; render(); break;
+    case 'open': before(); openBuilder(ds.slot); break;
+    case 'quickadd': { before(); const d=day(S.sel); const s=(SLOTS.find(([k])=>!d[k].items.length)||['snacks'])[0]; openBuilder(s); break; }
+    case 'eat': { if (S.sel>0){ toast('coffee','That one is still in the future.'); break; } before(); const m=day(S.sel)[ds.slot]; m.eaten=!m.eaten; afterChange(); render(); break; }
+    case 'close': closeSheet(); break;
+    case 'add': addToBuilder([{id:ds.id,q:1}]); break;
+    case 'puton': { const m=curMeal(), it=m.items[B.sel]; if (ds.k==='') delete it.in; else it.in=+ds.k; renderBuilder(); break; }
+    case 'addsaved': { const m=curMeal(); mergeInto(m, S.saved[+ds.i].m); B.sel=null; afterChange(); renderBuilder(); renderHud(); break; }
+    case 'mystery': addToBuilder([{id:'mystery',q:1,label:B.q.replace(/^./,c=>c.toUpperCase())}]); $('bSearch').value=''; B.q=''; renderGrid(); break;
+    case 'cat': B.cat=ds.c; B.q=''; $('bSearch').value=''; renderCats(); renderGrid(); break;
+    case 'pick': B.sel = B.sel===+ds.i ? null : +ds.i; renderBuilder(); break;
+    case 'desel': B.sel=null; renderBuilder(); break;
+    case 'qty': { const it=curMeal().items[B.sel]; it.q=Math.max(.5, it.q+(+ds.d)); renderBuilder(); renderHud(); break; }
+    case 'tf': { const m=curMeal(), it=m.items[B.sel]; it.tf=ds.t||null; if (!canHold(it)) release(m,it);
+      renderBuilder(); renderHud(); break; }
+    case 'rm': { const m=curMeal(); release(m, m.items[B.sel]); m.items.splice(B.sel,1); if(!m.items.length) m.eaten=false; B.sel=null; renderBuilder(); renderHud(); break; }
+    case 'savemeal': { const m=curMeal(); const nm=m.items.filter(i=>!isDrink(i)).slice(0,2).map(it=>F[it.id].name.split(' ').pop()).join(' & ')||'My meal';
+      S.saved.unshift({name:nm.charAt(0).toUpperCase()+nm.slice(1),m:copyMeal(m)}); save(); toast('star','Saved. Find it under Saved next time.'); break; }
+    case 'share': shareSheet('meal', ds.slot); break;
+    case 'shareday': shareSheet('day'); break;
+    case 'copyimg': { const c=$('shareImg')._canvas; const fail=()=>{ el.textContent='Long-press the image'; };
+      try { c.toBlob(b=>{ try { navigator.clipboard.write([new ClipboardItem({'image/png':b})]).then(()=>{ el.textContent='Copied'; }, fail); } catch(err){ fail(); } }); } catch(err){ fail(); } break; }
+    case 'vis': S.vis=ds.v; render(); break;
+    case 'copylink': { try { navigator.clipboard.writeText('https://'+ds.u).then(()=>{ el.textContent='Copied'; }, ()=>selectCode(el)); } catch(err){ selectCode(el); } break; }
+    case 'post': S.shared++; closeSheet(); toast('bun_top',`Posted to your ${S.followers} followers.`); break;
+    case 'cheer': S.cheered[ds.p]=!S.cheered[ds.p]; render(); break;
+    case 'copy': { const p=POSTS.find(x=>x.id===ds.p); tab='today'; addMealToDay(p.slot, p.m, p.who); render(); break; }
+    case 'copyguide': { const g=GUIDES.find(x=>x.id===ds.g); closeSheet(); tab='today'; addMealToDay('breakfast', g.meals[+ds.i][1], g.by); render(); break; }
+    case 'friend': friendSheet(ds.who); break;
+    case 'guide': guideSheet(ds.g); break;
+    case 'follow': if (S.following[ds.who]) delete S.following[ds.who]; else S.following[ds.who]=1; friendSheet(ds.who); save(); break;
+    case 'goal': S.goals[ds.k]=Math.max(ds.k==='kcal'?1200:40, S.goals[ds.k]+(+ds.d)); render(); break;
+    case 'demo-cb': { const y=blank(); y.breakfast=buildMeal(T.breakfast[0],true); S.days[-1]=y; S.tokens=0; S.days[0].dinner.eaten=false; S.sel=0; tab='today'; render(); toast('coffee','Yesterday is now a missed day with no rest days left.'); break; }
+    case 'reset': try{ localStorage.removeItem(KEY); }catch(err){} S=seed(); tab='today'; closeSheetIfOpen(); render(); toast('coffee','Demo reset.'); break;
+  }
+});
+function selectCode(el){ const c=el.parentNode.querySelector('code'); const r=document.createRange(); r.selectNodeContents(c); const s=getSelection(); s.removeAllRanges(); s.addRange(r); }
+function closeSheetIfOpen(){ if(!$('sheet').hidden){ $('sheet').hidden=true; $('scrim').hidden=true; B=null; } }
+$('scrim').addEventListener('click', closeSheet);
+document.addEventListener('keydown', e=>{ if(e.key==='Escape' && !$('sheet').hidden) closeSheet(); });
+
+/* Swipe a meal card right to check it off */
+let sw=null;
+$('view').addEventListener('pointerdown', e=>{ const m=e.target.closest('.meal:not(.empty)'); if(!m) return; sw={m,x:e.clientX,y:e.clientY}; });
+$('view').addEventListener('pointermove', e=>{ if(!sw) return; const dx=e.clientX-sw.x; if (dx>0 && Math.abs(e.clientY-sw.y)<30) sw.m.style.transform=`translateX(${Math.min(dx,90)}px)`; });
+$('view').addEventListener('pointerup', e=>{ if(!sw) return; const dx=e.clientX-sw.x, m=sw.m; m.style.transform=''; sw=null;
+  if (dx>70){ m.dataset.swiped='1'; if (S.sel>0){ toast('coffee','That one is still in the future.'); return; } before(); day(S.sel)[m.dataset.slot].eaten=true; afterChange(); render(); } });
+$('view').addEventListener('pointercancel', ()=>{ if(sw){ sw.m.style.transform=''; sw=null; } });
+
+render();
+})();
+</script>

@@ -1,0 +1,13 @@
+{
+  "name": "playwithfood",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "catalog": "node scripts/gen-catalog.mjs",
+    "dev": "node scripts/gen-catalog.mjs && flint dev",
+    "deploy": "node scripts/gen-catalog.mjs && flint deploy"
+  },
+  "devDependencies": {
+    "@anbcodes/flint": "https://flint.anb.codes/cli/flint.tgz"
+  }
+}
