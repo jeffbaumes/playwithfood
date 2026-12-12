@@ -6,7 +6,7 @@ export default defineConfig({
     entrypoint: "./src/worker.js",
     assets: {
       notFoundHandling: "single-page-application",
-      runWorkerFirst: ["/api/*", "/mcp", "/oauth/*", "/.well-known/*"],
+      runWorkerFirst: ["/api/*", "/mcp", "/oauth/*", "/.well-known/*", "/sw.js"],
     },
     domains: ["food.io27.com"],
     env: {

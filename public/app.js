@@ -67,12 +67,50 @@ const completeD = d => plannedD(d) && mealsOfD(d).every(m=>!m.items.length || m.
 const isPlanned = o => plannedD(peek(DAYS,keyOf(o)));
 const isComplete = o => completeD(peek(DAYS,keyOf(o)));
 const isRest = o => !!(peek(DAYS,keyOf(o))||{}).rest;
-/* Streak: complete days in a row ending today (or yesterday); rest days keep it going without adding to it. */
-function streakOf(days, today=0){
-  let n=0; for (let o=today-1;o>=today-400;o--){ const d=peek(days,keyOf(o)); if (completeD(d)) n++; else if (d&&d.rest) continue; else break; }
-  if (completeD(peek(days,keyOf(today)))) n++; return n;
+/* Sleep and exercise live in the day too: d.sleep={h} (hours slept the night before) and d.move={walk,other,what,lift}
+   (minutes walked, minutes of anything else, its name, strength workout done). The rules match src/lib.js. */
+/* Goals: bed and wake are minutes after midnight (default 11 pm to 7 am); the sleep goal in hours follows from them. */
+const GOALS0 = g => { const bed=g&&g.bed!=null?g.bed:1380, wake=g&&g.wake!=null?g.wake:420; return {bed, wake, sleep:((wake-bed+1440)%1440)/60, move:(g&&g.move)||30}; };
+/* Goal history, so changing a goal doesn't rewrite past days: ME.goals.hist is [{from,bed,wake,move}] (see src/lib.js). A day is judged by
+   the entry in force on its date; a change counts from the day it was made. goalsFor(o) = the goals for the day at offset o. */
+function goalsAt(goals, key){ let e=null; for (const x of (goals&&goals.hist)||[]){ if (x.from<=key) e=x; else break; } return GOALS0(e||goals); }
+const goalsFor = o => goalsAt(ME.goals, keyOf(o));
+function recordGoalChange(goals, before, from){
+  let h=(goals.hist||[]).filter(e=>e.from!==from);
+  if (!h.length) h.push({from:'0000-00-00', bed:before.bed, wake:before.wake, move:before.move});
+  h.push({from, bed:goals.bed, wake:goals.wake, move:goals.move});
+  h.sort((a,b)=>a.from<b.from?-1:a.from>b.from?1:0);
+  if (h.length>40){ h=h.slice(-40); h[0]={...h[0], from:'0000-00-00'}; }
+  goals.hist=h;
 }
-const streak = () => streakOf(DAYS);
+const fmtT = m => `${(Math.floor(m/60)%12)||12}:${pad(m%60)} ${m<720?'am':'pm'}`;
+const hhmm = m => `${pad(Math.floor(m/60))}:${pad(m%60)}`;
+/* In bed by the goal bedtime and asleep about the goal length, each with 30 minutes of slack. Entries with hours only skip the bedtime check. */
+const afterNoon = m => (m-720+1440)%1440;
+const activeMin = d => d&&d.move ? (d.move.walk||0)+(d.move.other||0) : 0;
+const sleepD = (d,g) => !!(d&&d.sleep&&d.sleep.h*60>=g.sleep*60-30&&(d.sleep.bed==null||afterNoon(d.sleep.bed)<=afterNoon(g.bed)+30));
+const moveD = (d,g) => !!(d&&d.move&&(d.move.lift||activeMin(d)>=g.move));
+/* A day is done for food (meals planned and eaten), sleep (goal hours), exercise (goal minutes, or a strength workout), or all three. */
+function doneFor(kind, d, g=GOALS0(ME&&ME.goals)){
+  return kind==='food'?completeD(d) : kind==='sleep'?sleepD(d,g) : kind==='move'?moveD(d,g) : completeD(d)&&sleepD(d,g)&&moveD(d,g);
+}
+/* Rest days are per streak: d.rest covers food, d.restSleep sleep, d.restMove exercise. A day is 'done', 'rest' (covered) or 'miss'.
+   For everything, each part must be done or covered. */
+const REST_KEY = {food:'rest', sleep:'restSleep', move:'restMove'}, TOKEN_KEY = {food:'tokens', sleep:'tokensSleep', move:'tokensMove'}, EARNED_KEY = {sleep:'gotRestSleep', move:'gotRestMove'};
+function statusFor(kind, d, g){
+  if (kind==='all'){ const ps=['food','sleep','move'].map(k=>statusFor(k,d,g)); return ps.every(x=>x==='done')?'done':ps.every(x=>x!=='miss')?'rest':'miss'; }
+  return doneFor(kind,d,g)?'done':(d&&d[REST_KEY[kind]])?'rest':'miss';
+}
+const STREAKS = [['food',null,'Food'],['sleep','moon','Sleep'],['move','shoe','Exercise'],['all','star','Everything']];
+const bestKey = {food:'best', sleep:'bestSleep', move:'bestMove', all:'bestAll'};
+/* Streak: complete days in a row ending today (or yesterday); rest days keep it going without adding to it. */
+function streakOf(days, today=0, kind='food', goals=ME&&ME.goals){
+  let n=0; for (let o=today-1;o>=today-400;o--){ const st=statusFor(kind,peek(days,keyOf(o)),goalsAt(goals,keyOf(o))); if (st==='done') n++; else if (st==='rest') continue; else break; }
+  if (doneFor(kind,peek(days,keyOf(today)),goalsAt(goals,keyOf(today)))) n++; return n;
+}
+const streak = (kind='food') => streakOf(DAYS,0,kind);
+const bestOf = kind => Math.max(streak(kind), ME.state[bestKey[kind]]||0);
+const fmtH = h => Math.floor(h)+'h'+(h%1?' '+Math.round(h%1*60)+'m':'');
 const hasHistory = () => Object.keys(DAYS).some(k=>offsetOfKey(k)<-1 && mealsOfD(DAYS[k]).some(m=>m.items.length));
 const comeback = () => hasHistory() && !isComplete(-1) && !isRest(-1);
 
@@ -97,7 +135,7 @@ async function ensureDays(from, to){
   finally { setTimeout(()=>daysPending.delete(want), 3000); }
 }
 let meTimer;
-function saveMe(patch){ Object.assign(ME, patch); clearTimeout(meTimer); meTimer=setTimeout(()=>{ api('/me',{method:'PUT',body:{name:ME.name,avatar:ME.avatar,goals:ME.goals,state:ME.state}}).catch(()=>toast('mystery','Couldn’t save your settings.')); }, 400); }
+function saveMe(patch){ Object.assign(ME, patch); clearTimeout(meTimer); meTimer=setTimeout(()=>{ api('/me',{method:'PUT',body:{name:ME.name,avatar:ME.avatar,goals:ME.goals,goalsFrom:keyOf(0),state:ME.state}}).catch(()=>toast('mystery','Couldn’t save your settings.')); }, 400); }
 
 function recents(){
   const count={};
@@ -154,12 +192,31 @@ async function boot(){
   $('auth').hidden=true; $('loading').hidden=true; $('app').hidden=false;
   tab='today'; sel=0; wk=0; render();
 }
-/* A missed yesterday spends a rest day, if you have one and a streak to protect. */
+/* A missed yesterday spends a rest day from that streak's own pool, if it has one and the streak was going
+   (sleep and exercise only if you track them). Food keeps its old rule: a rest the day before also counts as going. */
+const KIND_NAME = {food:'food', sleep:'sleep', move:'exercise'};
 function spendRestDay(){
-  if (isComplete(-1) || isRest(-1) || !ME.state.tokens) return;
-  if (streakOf(DAYS,-1)===0 && !isComplete(-2) && !isRest(-2)) return;
-  const d=day(-1); d.rest=true; saveDay(-1); saveMe({state:{...ME.state,tokens:ME.state.tokens-1}});
-  setTimeout(()=>toast('coffee','Yesterday got away from you, so a rest day covered it. Your streak is safe.'),600);
+  const y=peek(DAYS,keyOf(-1)), st={...ME.state}, spent=[];
+  ['food','sleep','move'].forEach(k=>{
+    if (!st[TOKEN_KEY[k]] || statusFor(k,y,goalsFor(-1))!=='miss') return;
+    if (!(streakOf(DAYS,-1,k)>0 || (k==='food' && isRest(-2)))) return;
+    day(-1)[REST_KEY[k]]=true; st[TOKEN_KEY[k]]--; spent.push(KIND_NAME[k]);
+  });
+  if (!spent.length) return;
+  saveDay(-1); saveMe({state:st});
+  setTimeout(()=>toast('coffee',`Yesterday got away from you, so a rest day covered your ${spent.join(' and ')} streak${spent.length>1?'s':''}. ${spent.length>1?'They’re':'It’s'} safe.`),600);
+}
+/* Sleep and exercise rest days are earned at every 14-day streak, up to 2. Looks back a week so a milestone logged elsewhere (the AI app) still counts. */
+function earnRests(){
+  const st={...ME.state}; let got=null;
+  ['sleep','move'].forEach(k=>{
+    for (let o=-6;o<=0;o++){ const d=peek(DAYS,keyOf(o));
+      if (d && !d[EARNED_KEY[k]] && doneFor(k,d,goalsFor(o)) && streakOf(DAYS,o,k)%14===0){
+        day(o)[EARNED_KEY[k]]=true; saveDay(o); st[TOKEN_KEY[k]]=Math.min(2,(st[TOKEN_KEY[k]]||0)+1); got=k; } }
+  });
+  if (!got) return;
+  saveMe({state:st});
+  setTimeout(()=>celebrate(got==='sleep'?'moon':'shoe', `14 days in a row. You earned a ${KIND_NAME[got]} rest day.`),300);
 }
 
 /* ---------- Rendering ---------- */
@@ -174,10 +231,11 @@ function renderHud(){
     if (e>t+.5) return `<span class="over">▲ ${fmt(e-t)}${u} over goal</span>`;
     if (a>t+.5) return `${plan}<span class="over">▲ ${fmt(a-t)}${u} over</span>`;
     return `${plan}<span>${fmt(t-a)}${u} left</span>`; };
-  const st=streak(), cb=comeback()&&!isComplete(0);
+  const cb=comeback()&&!isComplete(0), today=peek(DAYS,keyOf(0));
+  const pills=STREAKS.map(([k,ic,l])=>`<span class="sk ${doneFor(k,today)?'done':''} ${k==='food'&&cb?'cb':''}" title="${l} streak">${ic?spr(ic):`<span class="ava-mini">${avatarIco(ME.avatar)}</span>`}${streak(k)}</span>`).join('');
   $('hud').innerHTML = `
    <div class="hud-top"><div class="brand">play<span>with</span>food</div>
-    <button class="streak ${cb?'cb':''}" data-act="tab" data-tab="me" aria-label="${st} day streak"><span class="ava-mini">${avatarIco(ME.avatar)}</span>${cb?'Comeback day':st}</button></div>
+    <button class="streak" data-act="tab" data-tab="me" aria-label="Streaks in days: ${STREAKS.map(([k,,l])=>l.toLowerCase()+' '+streak(k)).join(', ')}">${pills}</button></div>
    <div class="bars">${bars.map(([l,k,t,c,u])=>`<div class="bar ${E[k]>t+.5?'over':''}" style="--c:var(${c})" title="${l}: ${fmt(E[k])}${u} eaten, ${fmt(A[k]-E[k])}${u} planned, goal ${fmt(t)}${u}"><div class="bar-h"><b>${l}</b><span><strong>${fmt(E[k])}</strong> of ${fmt(t)}${u}</span></div><div class="seg">${segs(E[k],A[k],t)}</div><div class="bar-n">${note(E[k],A[k],t,u)}</div></div>`).join('')}</div>
    <div class="groups">${pipsHTML(A.gs, E.gs)}</div>`;
 }
@@ -189,6 +247,7 @@ function banner(){
       if (isComplete(0)) return `<div class="banner win">${spr('star')}<span>Comeback complete. That’s the hard day, and you did it.</span></div>`;
       return `<div class="banner cb">${spr('coffee')}<span>Yesterday slipped by, and that’s okay. Today is a comeback day: finish it for a comeback star.</span></div>`;
     }
+    if (doneFor('all',peek(DAYS,keyOf(0)))) return `<div class="banner win">${spr('star')}<span>Everything done today: food, sleep and exercise. ${streak('all')}-day streak.</span></div>`;
     if (isComplete(0)) return `<div class="banner win">${spr('star')}<span>Day complete. ${st}-day streak${ME.state.best>st?`. Your best is ${ME.state.best}`:''}.</span></div>`;
     if (isPlanned(0)){ const left=SLOTS.filter(([s])=>day(0)[s].items.length&&!day(0)[s].eaten).map(([,l])=>l.toLowerCase()); return `<div class="banner">${spr('coffee')}<span>Fully planned. Check off ${left.join(' and ')} to make your streak ${st+1}.</span></div>`; }
     if (!hasHistory() && !mealsOfD(day(0)).some(m=>m.items.length)) return `<div class="banner">${spr('egg_fried')}<span>Welcome! Tap Breakfast to build your first meal. Check off breakfast, lunch and dinner to start a streak.</span></div>`;
@@ -218,12 +277,53 @@ function vToday(){
       ${empty?`<span class="hint">+ Add ${l.toLowerCase()}</span>`:`<p class="meal-items">${esc(describe(m).join(', '))}</p>
       <div class="meal-a">${m.eaten?`<button class="chip go" data-act="eat" data-slot="${s}">Eaten ${mark('check')}</button>`:`<button class="chip" data-act="eat" data-slot="${s}">Ate it</button>`}<button class="chip soft" data-act="share" data-slot="${s}">Share</button></div>`}
       </div></article>`; });
+  if (sel<=0) h+=trackCards(d);
   if (mealsOfD(d).some(m=>m.items.length)) h+=`<button class="linkbtn" data-act="shareday">Share this whole day</button>`;
   const kcal=nut(mealsOfD(d).flatMap(m=>m.items)).kcal;
   if (kcal>0){ const S=ME.state;
     if (!(S.height&&S.age&&S.sex)) h+=`<p class="sub level-off">Add your height, age and sex on the Me tab to see the weight this day would level off at.</p>`;
     else { const lb=levelOffLb(kcal,S); if (lb) h+=`<p class="sub level-off" title="The weight where these calories match what your body burns (Mifflin-St Jeor, ${ACT[S.act||'low'][0].toLowerCase()} activity). A rough guide.">Eating like this every day, you’d level off around ${lb} lb.</p>`; } }
   return h;
+}
+
+/* Sleep and exercise cards: one tap on a quick value logs it; the steppers fine-tune. */
+function trackCards(d){
+  const g=goalsFor(sel), sl=d.sleep?d.sleep.h:0, mv=d.move||{}, mins=activeMin(d), sOk=sleepD(d,g), mOk=moveD(d,g);
+  const step=(act,d1,val)=>`<div class="stepper"><button data-act="${act}" data-d="-${d1}" aria-label="Less">${mark('minus')}</button><span>${val}</span><button data-act="${act}" data-d="${d1}" aria-label="More">${mark('plus')}</button></div>`;
+  const chips=(act,vals,cur,lbl)=>`<div class="tfs">${vals.map(v=>`<button class="tf ${cur===v?'on':''}" data-act="${act}" data-v="${v}">${lbl(v)}</button>`).join('')}</div>`;
+  const sl_=d.sleep||{}, onTime=sl_.bed===g.bed&&sl_.wake===g.wake;
+  return `<article class="track ${sOk?'done':''}"><div class="track-h">${spr('moon')}<h3>Sleep</h3><span class="kcal">${sl?fmtH(sl):'goal '+fmtH(g.sleep)}${sOk?mark('check'):''}</span></div>
+    <p class="sub">Goal: bed by ${fmtT(g.bed)}, up at ${fmtT(g.wake)}.${sl&&sl_.bed==null?` Logged as ${fmtH(sl)} with no times.`:''}</p>
+    <div class="track-row"><label class="tlabel">Went to bed<input type="time" data-time="bed" value="${sl_.bed!=null?hhmm(sl_.bed):''}" aria-label="Bedtime"></label><label class="tlabel">Woke up<input type="time" data-time="wake" value="${sl_.wake!=null?hhmm(sl_.wake):''}" aria-label="Wake-up time"></label></div>
+    <div class="tfs"><button class="tf ${onTime?'on':''}" data-act="sched">On schedule${onTime?mark('check'):''}</button>${sl?`<button class="tf" data-act="sleepclear">Clear</button>`:''}</div></article>
+    <article class="track ${mOk?'done':''}"><div class="track-h">${spr('shoe')}<h3>Exercise</h3><span class="kcal">${mins?mins+' min':'goal '+g.move+' min'}${mOk?mark('check'):''}</span></div>
+    <div class="track-row"><b>Walk</b>${step('walkstep',5,(mv.walk||0)+' min')}</div>
+    ${chips('walk',[10,20,30,45,60],mv.walk,v=>v)}
+    <div class="track-row"><b>Other${mv.what?` <span class="sub">(${esc(mv.what)})</span>`:''}</b>${step('otherstep',5,(mv.other||0)+' min')}</div>
+    <div class="tfs"><button class="tf ${mv.lift?'on':''}" data-act="lift">Strength workout${mv.lift?mark('check'):''}</button></div></article>`;
+}
+/* Change today's (or a past day's) sleep or exercise, save it, and celebrate when a goal is newly met. */
+function setSleep(d, key, mins){
+  const g=goalsFor(sel), s={...(d.sleep||{}), [key]:mins};
+  if (s.bed==null) s.bed=g.bed; if (s.wake==null) s.wake=g.wake;   // fill in the other end from the goal
+  if (s.bed===s.wake) return;
+  d.sleep={h:Math.round(((s.wake-s.bed+1440)%1440)/60*100)/100, bed:s.bed, wake:s.wake};
+}
+document.addEventListener('change', e=>{ const k=e.target.dataset&&e.target.dataset.time; if (!k||!e.target.value) return;
+  const [h,m]=e.target.value.split(':').map(Number); track(d=>setSleep(d,k,h*60+m)); });
+function moveSet(d, key, v){
+  const m={...(d.move||{})}; if (v) m[key]=v; else delete m[key];
+  if (key==='other' && !v) delete m.what;
+  if (Object.keys(m).length) d.move=m; else delete d.move;
+}
+function track(change){
+  const o=sel, d=day(o), g=goalsFor(o), was={sleep:sleepD(d,g), move:moveD(d,g), all:doneFor('all',d,g)};
+  change(d); saveDay(o); render();
+  if (o!==0) return;
+  const n=k=>`${streak(k)}-day`;
+  if (!was.all && doneFor('all',d,g)) celebrate('star', `Everything done today. ${n('all')} streak across food, sleep and exercise.`);
+  else if (!was.sleep && sleepD(d,g)) celebrate('moon', `Sleep goal met. ${n('sleep')} sleep streak.`);
+  else if (!was.move && moveD(d,g)) celebrate('shoe', `Exercise goal met. ${n('move')} exercise streak.`);
 }
 
 /* The weight a day's calories would hold steady: solve Mifflin-St Jeor
@@ -272,6 +372,7 @@ function badges(){ const st=streak(), rainbow=GROUPS.every(g=>(nut(mealsOfD(day(
   const anyMeal=Object.values(DAYS).some(d=>mealsOfD(d).some(m=>m.items.length));
   const best=Math.max(st,ME.state.best||0), got=new Set(ME.state.badges||[]);
   const planned=Object.keys(DAYS).some(k=>offsetOfKey(k)>0 && plannedD(DAYS[k]));
+  const bS=bestOf('sleep'), bM=bestOf('move'), bA=bestOf('all');
   return [
     ['first','egg_fried','First meal','You added your first meal. Welcome to the table.',anyMeal?1:0,1],
     ['streak7','coffee','7-day streak','Seven complete days in a row.',Math.min(best,7),7],
@@ -280,13 +381,21 @@ function badges(){ const st=streak(), rainbow=GROUPS.every(g=>(nut(mealsOfD(day(
     ['rainbow','strawberry','Rainbow day','Every food group filled in one day.',rainbow?1:0,1],
     ['comeback','tea','Comeback','You came back after a missed day and finished it.',Math.min(ME.state.comebacks||0,1),1],
     ['follow1','cherries','First follow','You followed your first friend.',COUNTS.following?1:0,1],
-    ['followers5','blueberries','5 followers','Five people are following your meals.',Math.min(COUNTS.followers,5),5]
+    ['followers5','blueberries','5 followers','Five people are following your meals.',Math.min(COUNTS.followers,5),5],
+    ['sleep7','moon','Good sleeper','Seven nights in a row at your sleep goal.',Math.min(bS,7),7],
+    ['move7','shoe','Mover','Seven days in a row at your exercise goal.',Math.min(bM,7),7],
+    ['fullday','kiwi','Full day','Food, sleep and exercise all done in one day.',Math.min(bA,1),1],
+    ['all7','pineapple','Everything streak','Seven days in a row with food, sleep and exercise all done.',Math.min(bA,7),7]
   ].map(([id,icon,name,desc,v,t])=>({id,icon,name,desc,v,t,got:got.has(id)||v>=t})); }
 
 /* Rewards: each badge pops up once, the moment it's earned. Badges earned before this existed are recorded quietly. */
 const rewardQueue=[];
 function checkRewards(){
   if (!ME) return;
+  earnRests();
+  /* The food best is recorded when a day completes (afterChange); the others are recorded here. */
+  const up={}; ['sleep','move','all'].forEach(k=>{ const n=streak(k); if (n>(ME.state[bestKey[k]]||0)) up[bestKey[k]]=n; });
+  if (Object.keys(up).length) saveMe({state:{...ME.state,...up}});
   const now=badges().filter(b=>b.v>=b.t).map(b=>b.id);
   if (!Array.isArray(ME.state.badges)){ saveMe({state:{...ME.state, badges:now}}); return; }
   const fresh=now.filter(id=>!ME.state.badges.includes(id));
@@ -302,21 +411,31 @@ function showNextReward(){
   el.hidden=false; celebrate(b.icon, `Reward earned: ${b.name}`); $('toast').hidden=true;
 }
 
+let calKind='all';
 function vMe(){
-  const st=streak();
-  let h=`<div class="me-card"><button class="ava" data-act="avatar" aria-label="Change your food">${avatarIco(ME.avatar)}</button><div><div class="big">${st}<small> day streak</small></div><div class="sub"><b>${esc(ME.name)}</b> · @${esc(ME.handle)}<br>Best ${Math.max(ME.state.best||0,st)} days · ${COUNTS.following} following · ${COUNTS.followers} followers</div></div></div>
+  const st=streak(), today=peek(DAYS,keyOf(0));
+  let h=`<div class="me-card"><button class="ava" data-act="avatar" aria-label="Change your food">${avatarIco(ME.avatar)}</button><div><div class="big">${st}<small> day food streak</small></div><div class="sub"><b>${esc(ME.name)}</b> · @${esc(ME.handle)}<br>Best ${bestOf('food')} days · ${COUNTS.following} following · ${COUNTS.followers} followers</div></div></div>
+   <div class="sec-h"><h2>Streaks</h2><span>days in a row</span></div><div class="stiles">${STREAKS.map(([k,ic,l])=>`<div class="stile ${doneFor(k,today)?'done':''}"><span class="medal">${ic?spr(ic):avatarIco(ME.avatar)}</span><b>${streak(k)}</b><span>${l}</span><small>best ${bestOf(k)}</small></div>`).join('')}</div>
    <div class="rowcard"><div class="row">Your food<button class="chip" data-act="avatar">Change</button></div><div class="sub">Your food shows next to your streak and to everyone who follows you. Pick any food you like.</div>
    <div class="row">Name<button class="chip soft" data-act="rename">${esc(ME.name)}</button></div></div>`;
-  h+=`<div class="rowcard"><div class="row">Rest days<div class="tokens">${[0,1].map(i=>`<i class="${i<(ME.state.tokens||0)?'on':''}"></i>`).join('')}</div></div>
-    <div class="sub">Plan a day ahead to earn one, up to 2. If you miss a day, a rest day covers it and your streak keeps going. With none left, the next day is a comeback day.</div></div>`;
-  h+=`<div class="sec-h"><h2>Last five weeks</h2><span>complete · rest day</span></div><div class="cal">`;
-  for (let o=-34;o<=0;o++){ const c=isComplete(o)?'c':isRest(o)?'r':isPlanned(o)?'p':''; h+=`<i class="${c} ${o===0?'t':''}" title="${dateOf(o).toDateString()}"></i>`; }
+  const toks=k=>`<div class="tokens">${[0,1].map(i=>`<i class="${i<(ME.state[TOKEN_KEY[k]]||0)?'on':''}"></i>`).join('')}</div>`;
+  h+=`<div class="sec-h"><h2>Rest days</h2><span>one set per streak</span></div><div class="rowcard"><div class="row">Food${toks('food')}</div>
+    <div class="sub">Plan a day ahead to earn one, up to 2.</div>
+    <div class="row">Sleep${toks('sleep')}</div><div class="row">Exercise${toks('move')}</div>
+    <div class="sub">Sleep and exercise each earn one every 14 days in a row, up to 2. If you miss a day, a rest day from that streak covers it and the streak keeps going. With none left, a food slip makes the next day a comeback day, and the others start over.</div></div>`;
+  h+=`<div class="sec-h"><h2>Last five weeks</h2><div class="seg-ctl">${[['all','All'],['food','Food'],['sleep','Sleep'],['move','Move']].map(([k,l])=>`<button class="${calKind===k?'on':''}" data-act="calkind" data-v="${k}">${l}</button>`).join('')}</div></div><div class="cal">`;
+  for (let o=-34;o<=0;o++){ const d=peek(DAYS,keyOf(o)), sts=statusFor(calKind,d,goalsFor(o)), c=sts==='done'?'c':sts==='rest'?'r':calKind==='food'&&isPlanned(o)?'p':''; h+=`<i class="${c} ${o===0?'t':''}" title="${dateOf(o).toDateString()}"></i>`; }
+  h+=`<small class="cal-key">complete · rest day</small>`;
   const B=badges();
   h+=`</div><div class="sec-h"><h2>Rewards</h2><span>${B.filter(b=>b.got).length} of ${B.length}</span></div><div class="badges">`;
   B.forEach(b=>{ h+=`<div class="badge ${b.got?'':'locked'}" title="${esc(b.desc)}"><span class="medal">${F[b.icon]?ico(b.icon):spr(b.icon)}</span>${esc(b.name)}<small>${b.got?'earned':b.v+' / '+b.t}</small></div>`; });
   h+=`</div><div class="sec-h"><h2>Goals</h2></div><div class="rowcard">
     <div class="row">Daily calories<div class="stepper"><button data-act="goal" data-k="kcal" data-d="-100" aria-label="Less">${mark('minus')}</button>${fmt(ME.goals.kcal)}<button data-act="goal" data-k="kcal" data-d="100" aria-label="More">${mark('plus')}</button></div></div>
     <div class="row">Protein<div class="stepper"><button data-act="goal" data-k="p" data-d="-10" aria-label="Less">${mark('minus')}</button>${ME.goals.p}g<button data-act="goal" data-k="p" data-d="10" aria-label="More">${mark('plus')}</button></div></div>
+    <div class="row">Bedtime<div class="stepper"><button data-act="goal" data-k="bed" data-d="-15" aria-label="Earlier">${mark('minus')}</button>${fmtT(GOALS0(ME.goals).bed)}<button data-act="goal" data-k="bed" data-d="15" aria-label="Later">${mark('plus')}</button></div></div>
+    <div class="row">Wake up<div class="stepper"><button data-act="goal" data-k="wake" data-d="-15" aria-label="Earlier">${mark('minus')}</button>${fmtT(GOALS0(ME.goals).wake)}<button data-act="goal" data-k="wake" data-d="15" aria-label="Later">${mark('plus')}</button></div></div>
+    <div class="row">Sleep<span class="sub">${fmtH(GOALS0(ME.goals).sleep)} a night</span></div>
+    <div class="row">Exercise<div class="stepper"><button data-act="goal" data-k="move" data-d="-5" aria-label="Less">${mark('minus')}</button>${GOALS0(ME.goals).move} min<button data-act="goal" data-k="move" data-d="5" aria-label="More">${mark('plus')}</button></div></div>
     <div class="row">Food groups<span class="sub">2 fruit · 3 veg · 6 grain · 5 protein · 3 dairy</span></div></div>`;
   const S=ME.state, stepper=(k,v,lbl)=>`<div class="stepper"><button data-act="body" data-k="${k}" data-d="-1" aria-label="Less">${mark('minus')}</button>${v}<button data-act="body" data-k="${k}" data-d="1" aria-label="More">${mark('plus')}</button></div>`;
   h+=`<div class="sec-h"><h2>About you</h2><span>just for you</span></div><div class="rowcard">
@@ -325,12 +444,13 @@ function vMe(){
     <div class="row">Sex<div class="seg-ctl">${[['m','Male'],['f','Female']].map(([k,l])=>`<button class="${S.sex===k?'on':''}" data-act="sex" data-v="${k}">${l}</button>`).join('')}</div></div>
     <div class="row">Activity<div class="seg-ctl">${Object.entries(ACT).map(([k,[l]])=>`<button class="${(S.act||'low')===k?'on':''}" data-act="actlvl" data-v="${k}">${l}</button>`).join('')}</div></div>
     <div class="sub">Used to show the weight each day’s calories would level off at. Nobody else sees these.</div></div>`;
+  h+=installCard();
   h+=`<div class="sec-h"><h2>AI apps</h2><span>${APPS?APPS.length:''}</span></div><div class="rowcard">
     <div class="sub">Let an AI app like Claude log, plan and check off your meals. Add this address as a connector (an MCP server), then sign in when it asks.</div>
     <div class="row"><code class="mcp-url">${location.origin}/mcp</code><button class="chip" data-act="copymcp">Copy</button></div>`;
   if (APPS===null) loadApps();
   else APPS.forEach(a=>{ h+=`<div class="saved"><span class="plbox" style="width:36px">${spr('star')}</span><div><b>${esc(a.name)}</b><small>Last signed in ${new Date(a.last).toLocaleDateString('en-US',{month:'short',day:'numeric'})}</small></div><button class="linkbtn del" data-act="delapp" data-id="${esc(a.id)}">Disconnect</button></div>`; });
-  h+=`</div><div class="sec-h"><h2>Who sees my meals</h2></div><div class="rowcard"><div class="row">My meals<div class="seg-ctl">${[['me','Just me'],['followers','Followers'],['public','Anyone']].map(([k,l])=>`<button class="${ME.state.vis===k?'on':''}" data-act="vis" data-v="${k}">${l}</button>`).join('')}</div></div><div class="sub">Followers see everything: your meals, calories, macros and history. They can add any of your meals to their own day.</div></div>
+  h+=`</div><div class="sec-h"><h2>Who sees my meals</h2></div><div class="rowcard"><div class="row">My meals<div class="seg-ctl">${[['me','Just me'],['followers','Followers'],['public','Anyone']].map(([k,l])=>`<button class="${ME.state.vis===k?'on':''}" data-act="vis" data-v="${k}">${l}</button>`).join('')}</div></div><div class="sub">Followers see everything: your meals, calories, macros, sleep, exercise and history. They can add any of your meals to their own day.</div></div>
    <button class="linkbtn" data-act="logout">Sign out</button>`;
   return h;
 }
@@ -484,10 +604,10 @@ function shareSheet(kind, slot){
 async function friendSheet(handle){
   openSheet(`<div class="s-head"><h2>@${esc(handle)}</h2><button class="chip soft" data-act="close">Close</button></div><div class="s-body"><div class="empty-note">Loading…</div></div>`, true);
   let p; try { p=(await api('/people/'+encodeURIComponent(handle))).person; learnFoods(p.days); } catch(e){ $('sheet').querySelector('.s-body').innerHTML=`<div class="empty-note">${esc(e.message)}</div>`; return; }
-  const st=streakOf(p.days);
+  const st=streakOf(p.days,0,'food',p.goals);
   let cols=''; for (let o=-6;o<=0;o++){ const d=p.days[keyOf(o)]; cols+=`<div class="hcol"><span>${wd(o,2)}</span>${['breakfast','lunch','dinner'].map(s=>plate((d&&d[s])||blankMeal(),'',.7)).join('')}</div>`; }
   openSheet(`<div class="s-head"><h2>${esc(p.name)}</h2><button class="chip soft" data-act="close">Close</button></div><div class="s-body">
-   <div class="me-card">${ava(p.avatar)}<div><div class="big">${p.visible?st:'–'}<small> day streak</small></div><div class="sub">@${esc(p.handle)} · ${p.followers} followers · ${p.following} following</div></div></div>
+   <div class="me-card">${ava(p.avatar)}<div><div class="big">${p.visible?st:'–'}<small> day food streak</small></div><div class="sub">@${esc(p.handle)} · ${p.followers} followers · ${p.following} following${p.visible?`<br>${STREAKS.slice(1).map(([k,,l])=>`${l} ${streakOf(p.days,0,k,p.goals)}`).join(' · ')}`:''}</div></div></div>
    ${p.handle.toLowerCase()===ME.handle.toLowerCase()?'':`<button class="chip ${p.following?'soft':'go'}" style="justify-self:start" data-act="follow" data-who="${esc(p.handle)}" data-sheet="1">${p.following?'Following':'Follow'}</button>`}
    ${p.visible?`<div class="sec-h"><h2>This week</h2><span>breakfast · lunch · dinner</span></div><div class="hist">${cols}</div>`:`<div class="empty-note">${esc(p.name)} shares meals with followers. Follow to see them.</div>`}
    </div>`, true);
@@ -509,6 +629,7 @@ function afterChange(){
   if (o===0 && c && !snap.c){
     const s=streak(), patch={...st, best:Math.max(st.best||0,s)};
     if (comeback()){ patch.comebacks=(st.comebacks||0)+1; celebrate('star','Comeback complete. Fresh streak started.'); }
+    else if (doneFor('all',day(0))) celebrate('star', `Everything done today. ${streak('all')}-day streak.`);
     else celebrate('star', `Day complete. Streak: ${s} day${s===1?'':'s'}.`);
     saveMe({state:patch});
   } else if (p && !snap.p){
@@ -582,7 +703,20 @@ document.addEventListener('click', async e=>{
     case 'follow': { const on=el.textContent.trim()!=='Following'; await api('/follow/'+encodeURIComponent(ds.who),{method:on?'POST':'DELETE',body:{}});
       COUNTS.following+=on?1:-1; FEED=null; if (PEOPLE_RESULTS){ const p=PEOPLE_RESULTS.find(x=>x.handle===ds.who); if (p) p.following=on; }
       if (ds.sheet) friendSheet(ds.who); else render(); toast('cherries', on?`Following @${ds.who}.`:`Stopped following @${ds.who}.`); break; }
-    case 'goal': ME.goals[ds.k]=Math.max(ds.k==='kcal'?1200:40, ME.goals[ds.k]+(+ds.d)); saveMe({goals:ME.goals}); render(); break;
+    case 'goal': { const cur=ME.goals[ds.k]??GOALS0(ME.goals)[ds.k], before={bed:ME.goals.bed, wake:ME.goals.wake, move:ME.goals.move};
+      if (ds.k==='bed'||ds.k==='wake') ME.goals[ds.k]=((cur+(+ds.d))%1440+1440)%1440;   // times wrap around midnight
+      else { const [lo,hi]={kcal:[1200,6000], p:[40,400], move:[5,300]}[ds.k]; ME.goals[ds.k]=Math.max(lo, Math.min(hi, cur+(+ds.d))); }
+      if (ds.k==='bed'||ds.k==='wake'||ds.k==='move'){ ME.goals.sleep=GOALS0(ME.goals).sleep;
+        if (ME.goals.bed!==before.bed||ME.goals.wake!==before.wake||ME.goals.move!==before.move) recordGoalChange(ME.goals,before,keyOf(0)); }
+      saveMe({goals:ME.goals}); render(); break; }
+    case 'install': if (installEvt){ installEvt.prompt(); await installEvt.userChoice.catch(()=>{}); installEvt=null; render(); } break;
+    case 'calkind': calKind=ds.v; render(); break;
+    case 'sched': track(d=>{ const g=goalsFor(sel), s=d.sleep||{}; if (s.bed===g.bed&&s.wake===g.wake) delete d.sleep; else d.sleep={h:g.sleep,bed:g.bed,wake:g.wake}; }); break;
+    case 'sleepclear': track(d=>{ delete d.sleep; }); break;
+    case 'walk': track(d=>moveSet(d,'walk',(d.move&&d.move.walk)===+ds.v?0:+ds.v)); break;
+    case 'walkstep': track(d=>moveSet(d,'walk',Math.max(0,Math.min(600,((d.move&&d.move.walk)||0)+(+ds.d))))); break;
+    case 'otherstep': track(d=>moveSet(d,'other',Math.max(0,Math.min(600,((d.move&&d.move.other)||0)+(+ds.d))))); break;
+    case 'lift': track(d=>moveSet(d,'lift',!(d.move&&d.move.lift))); break;
     case 'avatar': avatarSheet(); break;
     case 'setav': saveMe({avatar:ds.id}); document.querySelectorAll('.av-grid button').forEach(b=>b.classList.toggle('on',b===el)); renderHud(); renderTabs(); if (tab==='me') $('view').innerHTML=vMe(); toast(ds.id, `You’re ${F[ds.id].name.toLowerCase()} now.`); break;
     case 'rename': renameSheet(); break;
@@ -715,6 +849,34 @@ async function refresh(){
     MINE=f.foods; MINE.forEach(registerMine); DAYS=d.days; SAVED=s.saved; learnFoods(DAYS); SAVED.forEach(x=>learnFoods(x.m));
     APPS=null; if ($('sheet').hidden) render();
   } catch(e){} finally { refreshing=false; }
+}
+
+/* ---------- PWA: install it, and reload when a new version is deployed ---------- */
+/* The Worker serves /sw.js with a hash of the app in it, so each deploy gives browsers a new service worker. It takes over at once,
+   and we reload the page, but only when nothing is open or unsaved. The first install doesn't reload. */
+if ('serviceWorker' in navigator){
+  const hadWorker=!!navigator.serviceWorker.controller; let reloading=false;
+  const reloadWhenIdle=()=>{ if (reloading) return;
+    if (!$('sheet').hidden || B || Object.values(saveTimers).some(Boolean) || meTimer) return void setTimeout(reloadWhenIdle, 2000);
+    reloading=true; location.reload(); };
+  navigator.serviceWorker.addEventListener('controllerchange', ()=>{ if (hadWorker) reloadWhenIdle(); });
+  navigator.serviceWorker.register('/sw.js').then(reg=>{
+    const check=()=>reg.update().catch(()=>{});
+    document.addEventListener('visibilitychange', ()=>{ if (!document.hidden) check(); });
+    setInterval(check, 30*60*1000);
+  }).catch(()=>{});
+}
+/* Android and desktop Chrome offer an install prompt; iPhones need Share, then Add to Home Screen. */
+let installEvt=null;
+addEventListener('beforeinstallprompt', e=>{ e.preventDefault(); installEvt=e; if (ME && tab==='me' && $('sheet').hidden) render(); });
+addEventListener('appinstalled', ()=>{ installEvt=null; if (ME && tab==='me' && $('sheet').hidden) render(); });
+const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone===true;
+const onIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
+function installCard(){
+  if (installed()) return '';
+  if (installEvt) return `<div class="sec-h"><h2>Install</h2></div><div class="rowcard"><div class="sub">Put Play With Food on your home screen so it opens like an app and keeps itself up to date.</div><div class="row">Install the app<button class="chip go" data-act="install">Install</button></div></div>`;
+  if (onIOS()) return `<div class="sec-h"><h2>Install</h2></div><div class="rowcard"><div class="sub">To put Play With Food on your home screen, open it in Safari, tap the Share button, then tap Add to Home Screen. It opens like an app and keeps itself up to date.</div></div>`;
+  return '';
 }
 
 boot();

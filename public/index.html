@@ -9,6 +9,10 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' shape-rendering='crispEdges'%3E%3Crect x='3' y='3' width='6' height='7' fill='%23ec5a5a'/%3E%3Crect x='2' y='4' width='8' height='5' fill='%23ec5a5a'/%3E%3Crect x='5' y='1' width='1' height='2' fill='%233f8f45'/%3E%3C/svg%3E">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="Play With Food">
+<link rel="manifest" href="/manifest.json">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&family=Nunito:wght@500;700;800&display=swap">
@@ -82,9 +86,15 @@ img.px, .px img, canvas.px { image-rendering: pixelated; image-rendering: crisp-
 .hud-top { display: flex; align-items: center; justify-content: space-between; }
 .brand { font-family: var(--display); font-weight: 700; font-size: 22px; letter-spacing: .5px; }
 .brand span { color: var(--berry); }
-.streak { display: inline-flex; align-items: center; gap: 6px; border: 2px solid var(--ink); border-radius: 999px; background: var(--card); padding: 1px 10px 1px 5px; font-family: var(--display); font-weight: 700; font-size: 16px; line-height: 1; box-shadow: 0 2px 0 var(--ink); }
+.hud-top { gap: 8px; }
+.streak { display: inline-flex; align-items: stretch; border: 2px solid var(--ink); border-radius: 999px; background: var(--card); padding: 0; overflow: hidden; font-family: var(--display); font-weight: 700; font-size: 15px; line-height: 1; box-shadow: 0 2px 0 var(--ink); }
+.streak .sk { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px 1px 3px; font-variant-numeric: tabular-nums; }
+.streak .sk + .sk { border-left: 2px solid var(--line); }
+.streak .sk.done { background: color-mix(in srgb, var(--butter) 40%, var(--card)); }
+.streak .sk.cb { background: color-mix(in srgb, var(--sky) 30%, var(--card)); }
 .streak img { width: calc(12 * var(--t2)); }
-.streak.cb { background: color-mix(in srgb, var(--butter) 40%, var(--card)); font-size: 14px; }
+.brand { white-space: nowrap; }
+@media (max-width: 1000px) { .hud .brand { font-size: 20px; } }
 .bars { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
 .bar-h { display: flex; justify-content: space-between; font-size: 13px; font-weight: 800; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .bar-h b { color: var(--ink); font-weight: 800; letter-spacing: .4px; text-transform: uppercase; font-size: 12px; }
@@ -163,6 +173,22 @@ img.px, .px img, canvas.px { image-rendering: pixelated; image-rendering: crisp-
 .chip.soft { border-color: var(--line); box-shadow: none; color: var(--ink-2); }
 .chip:disabled { opacity: .7; }
 .b-done { padding: 7px 22px; font-size: 15px; }
+/* Sleep and exercise cards, on the Today tab under the meals */
+.track { background: var(--card); border: 2px solid var(--line); border-radius: 18px; padding: 10px 12px; display: grid; gap: 8px; }
+.track.done { border-color: color-mix(in srgb, var(--mint) 55%, var(--line)); }
+.track-h { display: flex; align-items: center; gap: 10px; }
+.track-h > img { width: calc(12 * var(--t3)); flex-shrink: 0; }
+.track-h h3 { margin: 0; flex: 1; font-family: var(--display); font-size: 18px; font-weight: 600; }
+.track-h .kcal { display: inline-flex; align-items: center; gap: 6px; }
+.track > .sub { margin: -2px 0 0; }
+.track-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 800; font-size: 14.5px; }
+.track .tf { min-height: 34px; padding: 3px 14px; font-size: 14.5px; justify-content: center; }
+.track .tfs { gap: 6px; }
+.track .stepper button { width: 32px; height: 32px; }
+.tlabel { display: grid; gap: 3px; font-size: 13px; font-weight: 800; color: var(--ink-2); flex: 1; min-width: 0; }
+.tlabel input { font: inherit; font-size: 16px; font-weight: 700; color: var(--ink); background: var(--milk); border: 2px solid var(--line); border-radius: 12px; padding: 7px 8px; min-width: 0; width: 100%; }
+.tlabel input:focus { border-color: var(--ink); outline: none; }
+.track .stepper span { min-width: 64px; text-align: center; }
 .hint { font-size: 13.5px; font-weight: 800; color: var(--berry); }
 .linkbtn { background: none; border: 0; padding: 4px 0; font-weight: 800; font-size: 14px; color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; justify-self: center; align-self: center; }
 .level-off { text-align: center; font-size: 12.5px; margin: 0; }
@@ -280,6 +306,15 @@ img.mark { width: calc(var(--w) * var(--t2)); height: calc(var(--h) * var(--t2))
 .tokens { display: flex; gap: 6px; }
 .tokens i { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--sky); }
 .tokens i.on { background: var(--sky); }
+.stiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.stile { display: grid; justify-items: center; gap: 1px; text-align: center; font-size: 12px; font-weight: 800; line-height: 1.15; padding: 8px 2px; border-radius: 14px; background: var(--card); border: 2px solid var(--line); }
+.stile.done { border-color: color-mix(in srgb, var(--mint) 55%, var(--line)); }
+.stile .medal img { width: calc(12 * var(--t2)); }
+.stile .medal { display: grid; place-items: center; height: calc(12 * var(--t2)); }
+.stile b { font-family: var(--display); font-size: 26px; font-weight: 700; line-height: 1.1; }
+.stile small { color: var(--ink-2); font-weight: 700; font-size: 12px; }
+.seg-ctl button { white-space: nowrap; }
+.cal-key { grid-column: 1 / -1; color: var(--ink-2); font-size: 12px; font-weight: 700; }
 .badges { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .badge { display: grid; justify-items: center; gap: 3px; text-align: center; font-size: 12px; font-weight: 800; line-height: 1.15; padding: 8px 2px; border-radius: 14px; background: var(--card); border: 2px solid var(--line); }
 .badge .medal { width: calc(12 * var(--t3) + 10px); height: calc(12 * var(--t3) + 10px); border-radius: 12px; display: grid; place-items: center; background: color-mix(in srgb, var(--butter) 45%, var(--card)); border: 2px solid var(--ink); }
@@ -423,7 +458,7 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   .plus-l { display: inline; font-family: var(--body); font-size: 16px; font-weight: 800; }
   .view { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 14px 20px; padding: 22px 28px 32px; }
   .view > *, .view > .sec > * { grid-column: 1 / -1; }
-  .v-today .meal, .v-feed .post { grid-column: auto; }
+  .v-today .meal, .v-today .track, .v-feed .post { grid-column: auto; }
   .v-today .meal { grid-template-columns: 190px 1fr; padding: 14px 16px 14px 12px; min-height: 170px; align-items: center; }
   .v-today .meal .pl { width: 190px; }
   .v-today .week, .v-today .wk-nav { max-width: 640px; }

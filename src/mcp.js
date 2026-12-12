@@ -1,7 +1,7 @@
 // MCP server (Streamable HTTP, stateless JSON responses) at /mcp.
 // AI apps sign in with OAuth (see oauth.js) and then read and change the person's meals with these tools.
 
-import { json, now, DATE_RE, SLOTS, validDay, emptyDay, cleanFood, cleanText, visOf } from './lib.js';
+import { json, now, DATE_RE, SLOTS, validDay, emptyDay, cleanFood, cleanText, visOf, goalsOf, goalsAt, applyGoals, hhmm, parseTime, cleanSleep, cleanMove, sleepDone, moveDone, activeMinutes, doneFor, streakOf, addDays, KINDS } from './lib.js';
 import { cors, bearerUser } from './oauth.js';
 import { TF, ICON_DISHES, HOLD_BY_TF, PAL } from './catalog.js';
 import { getCatalog, saveFood as saveCatalogFood, removeFood, saveSprite, resetSprite, resolveGrid, gridPNG, b64png, cleanGrid, CatalogError, SHAPES } from './catalogdb.js';
@@ -118,7 +118,8 @@ async function saveDay(env, me, date, d) {
 }
 const planned = (d) => ['breakfast', 'lunch', 'dinner'].every((s) => d[s] && d[s].items.length);
 const complete = (d) => planned(d) && SLOTS.every((s) => !d[s] || !d[s].items.length || d[s].eaten);
-function describeDay(date, d, mine, goals) {
+function describeDay(date, d, mine, allGoals) {
+  const goals = goalsAt(allGoals, date); // sleep and exercise goals as they were on that date
   const meals = {};
   const all = [], eaten = [];
   for (const s of SLOTS) {
@@ -130,9 +131,19 @@ function describeDay(date, d, mine, goals) {
     date, meals,
     totals: totals(nutOf(all, mine)),
     eaten_totals: totals(nutOf(eaten, mine)),
-    goals: { kcal: goals.kcal, protein: goals.p, food_groups: GROUP_TARGETS },
+    goals: { kcal: goals.kcal, protein: goals.p, bed_time: hhmm(goals.bed), wake_time: hhmm(goals.wake), sleep_hours: goals.sleep, exercise_minutes: goals.move, food_groups: GROUP_TARGETS },
     fully_planned: planned(d), complete: complete(d), rest_day: !!d.rest,
+    sleep: sleepOut(d, goals), exercise: exerciseOut(d, goals),
+    everything_complete: complete(d) && sleepDone(d, goals) && moveDone(d, goals),
   };
+}
+function sleepOut(d, g) {
+  const s = d.sleep || {};
+  return { rest_day: !!d.restSleep, hours: s.h || 0, bed_time: s.bed != null ? hhmm(s.bed) : undefined, wake_time: s.wake != null ? hhmm(s.wake) : undefined, goal_bed_time: hhmm(g.bed), goal_wake_time: hhmm(g.wake), goal_hours: g.sleep, goal_met: sleepDone(d, g) };
+}
+function exerciseOut(d, g) {
+  const m = d.move || {};
+  return { rest_day: !!d.restMove, walk_minutes: m.walk || 0, other_minutes: m.other || 0, other_activity: m.what, strength_workout: !!m.lift, active_minutes: activeMinutes(d), goal_minutes: g.move, goal_met: moveDone(d, g) };
 }
 function slotOf(s) {
   if (!SLOTS.includes(s)) throw new ToolError('meal is one of breakfast, lunch, dinner or snacks.');
@@ -214,9 +225,9 @@ const FOOD_ENTRY = {
 };
 
 const TOOLS = [
-  { name: 'get_profile', title: 'Get profile', description: 'The signed-in person: handle, name, avatar food, daily goals (kcal, protein, food-group servings), best streak, rest days and friend counts.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+  { name: 'get_profile', title: 'Get profile', description: 'The signed-in person: handle, name, avatar food, daily goals (kcal, protein, sleep hours, exercise minutes, food-group servings), best streaks, rest days and friend counts.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
   { name: 'search_foods', title: 'Search foods', description: 'Find foods by name in the shared catalog and the person’s own foods (source: "catalog" or "mine"). Returns ids, serving sizes, nutrition per serving, allowed preparations and whether the food can hold other foods.', inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'Words to look for, e.g. "rice" or "peanut butter". Empty lists foods in the group.' }, group: { type: 'string', enum: ['fruit', 'veg', 'grain', 'protein', 'dairy', 'topping', 'drink', 'treat', 'mine'] }, limit: { type: 'integer', minimum: 1, maximum: 60 } } }, annotations: { readOnlyHint: true } },
-  { name: 'get_days', title: 'Get days', description: 'Meals for one day or a range (up to 31 days): every item with its number, servings and preparation, what each container holds, whether each meal was eaten, and totals against goals. A day is "complete" when breakfast, lunch and dinner are planned and every planned meal is eaten; complete days build the streak.', inputSchema: { type: 'object', properties: { from: DATE, to: { ...DATE, description: 'Optional last date of the range (inclusive).' } }, required: ['from'] }, annotations: { readOnlyHint: true } },
+  { name: 'get_days', title: 'Get days', description: 'One day or a range (up to 31 days): meals (every item with its number, servings and preparation, what each container holds, whether each meal was eaten, totals against goals), plus sleep and exercise. A day is "complete" for food when breakfast, lunch and dinner are planned and every planned meal is eaten; sleep and exercise are complete when they reach the goals; everything_complete needs all three. Complete days build streaks. A day marked rest_day (for food, sleep or exercise) was covered by a rest day for that streak.', inputSchema: { type: 'object', properties: { from: DATE, to: { ...DATE, description: 'Optional last date of the range (inclusive).' } }, required: ['from'] }, annotations: { readOnlyHint: true } },
   { name: 'add_to_meal', title: 'Add foods to a meal', description: 'Add foods to a meal. A food that can hold things (bowl, bread, tortilla, pizza, plate dishes, salad…) takes `contents`, one level deep, e.g. a rice bowl with beans and salsa. Drinks are kept separate. Adding the same food again raises its servings. Returns the updated meal.', inputSchema: { type: 'object', properties: { date: DATE, meal: MEAL, foods: { type: 'array', items: FOOD_ENTRY, minItems: 1 } }, required: ['date', 'meal', 'foods'] } },
   { name: 'update_item', title: 'Change an item', description: 'Change one item in a meal: servings, preparation, or move it into or out of a container (into: item number, or 0 to take it out).', inputSchema: { type: 'object', properties: { date: DATE, meal: MEAL, item: { type: 'integer' }, servings: { type: 'number' }, preparation: { type: 'string', description: 'A preparation, or "" for plain.' }, into: { type: 'integer', description: 'Container item number, or 0 to take it out.' } }, required: ['date', 'meal', 'item'] } },
   { name: 'remove_item', title: 'Remove an item', description: 'Remove one item from a meal. Foods it held stay in the meal on their own unless with_contents is true.', inputSchema: { type: 'object', properties: { date: DATE, meal: MEAL, item: { type: 'integer' }, with_contents: { type: 'boolean' } }, required: ['date', 'meal', 'item'] }, annotations: { destructiveHint: true } },
@@ -230,6 +241,10 @@ const TOOLS = [
   { name: 'list_my_foods', title: 'List my foods', description: 'The person’s own foods (ids start with c_), with nutrition per serving.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
   { name: 'update_my_food', title: 'Change one of my foods', description: 'Change one of the person’s own foods (id starts with c_). Only the fields you give change. Meals already logged keep the nutrition they were logged with.', inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'e.g. "c_12"' }, name: { type: 'string' }, group: { type: 'string', enum: ['fruit', 'veg', 'grain', 'protein', 'dairy', 'topping', 'drink', 'treat'] }, serving: { type: 'string', description: 'e.g. "1 bowl", "1 cup".' }, kcal: { type: 'number' }, protein: { type: 'number' }, fat: { type: 'number' }, carbs: { type: 'number' }, icon: { type: 'string', description: `Pixel icon: a catalog food id to borrow its look (e.g. "banana"), or a generic dish: ${ICON_DISHES.map((d) => d.split(':')[0]).join(', ')}. Default picks one by group.` } }, required: ['id'] } },
   { name: 'delete_my_food', title: 'Delete one of my foods', description: 'Delete one of the person’s own foods (id starts with c_). Meals that already have it still show it.', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }, annotations: { destructiveHint: true } },
+  { name: 'log_sleep', title: 'Log sleep', description: 'Record a night’s sleep, filed under the date the person woke up. Best: give bed_time and wake_time (24-hour "HH:MM", e.g. "23:15" and "06:40"); hours follow from them. If they only know the length, give hours. Replaces what was there; hours 0 clears it. The sleep goal is a bedtime and wake-up time (set_goals, default 23:00 and 07:00). A night counts when they were in bed by the goal bedtime and slept about the goal length, each with 30 minutes of slack, and that builds the sleep streak.', inputSchema: { type: 'object', properties: { date: { ...DATE, description: 'The local date they woke up, YYYY-MM-DD.' }, bed_time: { type: 'string', description: 'When they went to bed, "HH:MM" 24-hour.' }, wake_time: { type: 'string', description: 'When they woke up, "HH:MM" 24-hour.' }, hours: { type: 'number', description: 'Hours slept, e.g. 7.5, when bed and wake times are not known. 0 clears the night.' } }, required: ['date'] } },
+  { name: 'log_exercise', title: 'Log exercise', description: 'Record exercise for a day. Only the fields you give change, and they replace what was logged, so to add 15 minutes to a 20-minute walk send walk_minutes 35 (get_days shows what is there). Walking plus other minutes reaching the exercise goal (default 30) completes the day’s exercise, and so does a strength workout. Send 0 or false to clear a field.', inputSchema: { type: 'object', properties: { date: DATE, walk_minutes: { type: 'number', description: 'Total minutes walked that day.' }, other_minutes: { type: 'number', description: 'Total minutes of anything else active (bike, swim, hike, sport).' }, other_activity: { type: 'string', description: 'Name for the other activity, e.g. "bike".' }, strength: { type: 'boolean', description: 'Whether a strength workout was done.' } }, required: ['date'] } },
+  { name: 'get_streaks', title: 'Get streaks', description: 'Current and best streaks for food, sleep, exercise and everything (a day where all three are complete), and whether each is done today. Needs today’s local date because the server does not know the person’s time zone.', inputSchema: { type: 'object', properties: { today: { ...DATE, description: 'Today’s local date, YYYY-MM-DD.' } }, required: ['today'] }, annotations: { readOnlyHint: true } },
+  { name: 'set_goals', title: 'Set goals', description: 'Change the person’s daily goals. Only the ones you give change. A new bedtime, wake-up time or exercise goal counts from today on: earlier days keep the goal they had, so streaks are not rewritten.', inputSchema: { type: 'object', properties: { today: { ...DATE, description: 'Optional: today’s local date, so the change starts on the right day. Defaults to the server’s UTC date.' }, kcal: { type: 'number', description: '1000 to 6000.' }, protein: { type: 'number', description: 'Grams, 20 to 400.' }, bed_time: { type: 'string', description: 'Goal bedtime, "HH:MM" 24-hour, e.g. "23:00".' }, wake_time: { type: 'string', description: 'Goal wake-up time, "HH:MM" 24-hour, e.g. "07:00". The sleep goal in hours is the time between the two.' }, exercise_minutes: { type: 'number', description: 'Walking and other active minutes, 5 to 300, in fives.' } } } },
   { name: 'get_friends_meals', title: 'Friends’ meals', description: 'Recent meals (last few days) from people the person follows, with cheer counts.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
   { name: 'cheer_meal', title: 'Cheer a meal', description: 'Cheer a friend’s meal, or take the cheer back if it was already cheered.', inputSchema: { type: 'object', properties: { handle: { type: 'string' }, date: DATE, meal: MEAL }, required: ['handle', 'date', 'meal'] } },
 ];
@@ -253,13 +268,13 @@ async function callTool(name, a, env, me, h) {
     try { return await adminTool(name, a, env); } catch (e) { if (e instanceof CatalogError) throw new ToolError(e.message); throw e; }
   }
   const mine = await loadMine(env, me);
-  const goals = JSON.parse(me.goals);
+  const goals = goalsOf(me);
   const dayOut = async (date) => describeDay(date, await loadDay(env, me, date), mine, goals);
   switch (name) {
     case 'get_profile': {
       const st = JSON.parse(me.state);
       const c = await env.DB.prepare('SELECT (SELECT COUNT(*) FROM follows WHERE follower_id = ?1) AS following, (SELECT COUNT(*) FROM follows WHERE followee_id = ?1) AS followers').bind(me.id).first();
-      return { handle: me.handle, name: me.name, avatar_food: me.avatar, goals: { kcal: goals.kcal, protein: goals.p, food_groups: GROUP_TARGETS }, best_streak: st.best || 0, rest_days: st.tokens || 0, comebacks: st.comebacks || 0, badges: st.badges || [], meals_visible_to: visOf(me), ...c, admin: !!me.is_admin, role: me.is_admin ? 'admin: can also change the shared food catalog and pixel art with the admin_ tools' : 'member: can log meals and make their own foods', app: 'https://food.io27.com' };
+      return { handle: me.handle, name: me.name, avatar_food: me.avatar, goals: { kcal: goals.kcal, protein: goals.p, bed_time: hhmm(goals.bed), wake_time: hhmm(goals.wake), sleep_hours: goals.sleep, exercise_minutes: goals.move, food_groups: GROUP_TARGETS }, best_streak: st.best || 0, best_streaks: { food: st.best || 0, sleep: st.bestSleep || 0, exercise: st.bestMove || 0, everything: st.bestAll || 0 }, rest_days: { food: st.tokens || 0, sleep: st.tokensSleep || 0, exercise: st.tokensMove || 0 }, comebacks: st.comebacks || 0, badges: st.badges || [], meals_visible_to: visOf(me), ...c, admin: !!me.is_admin, role: me.is_admin ? 'admin: can also change the shared food catalog and pixel art with the admin_ tools' : 'member: can log meals and make their own foods', app: 'https://food.io27.com' };
     }
     case 'search_foods':
       return { foods: searchFoods(mine, a.query, a.group, Math.min(60, a.limit || 20)).map(foodSummary) };
@@ -379,6 +394,65 @@ async function callTool(name, a, env, me, h) {
       await env.DB.prepare('UPDATE custom_foods SET data = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(JSON.stringify(food), now(), Number(m[1]), me.id).run();
       return { updated: foodSummary(customDef(a.id, food)) };
     }
+    case 'log_sleep': {
+      const d = await loadDay(env, me, a.date);
+      let sl;
+      if (a.bed_time != null || a.wake_time != null) {
+        const bed = parseTime(a.bed_time), wake = parseTime(a.wake_time);
+        if (bed == null || wake == null) throw new ToolError('Give both bed_time and wake_time as 24-hour "HH:MM", e.g. "23:15" and "06:40".');
+        if (bed === wake) throw new ToolError('Bed time and wake time are the same.');
+        sl = cleanSleep({ bed, wake });
+        if (sl.h > 16) throw new ToolError('That is over 16 hours of sleep. Check the times.');
+      } else {
+        const h = Number(a.hours);
+        if (a.hours == null || !Number.isFinite(h) || h < 0 || h > 16) throw new ToolError('Give bed_time and wake_time, or hours between 0 and 16 (0 clears the night).');
+        sl = cleanSleep({ h });
+      }
+      if (sl) d.sleep = sl; else delete d.sleep;
+      await saveDay(env, me, a.date, d);
+      const gd = goalsAt(goals, a.date);
+      return { date: a.date, sleep: sleepOut(d, gd), everything_complete: complete(d) && sleepDone(d, gd) && moveDone(d, gd) };
+    }
+    case 'log_exercise': {
+      const d = await loadDay(env, me, a.date), mv = { ...(d.move || {}) };
+      const minutes = (v, what) => { const n = Number(v); if (v === null || !Number.isFinite(n) || n < 0 || n > 600) throw new ToolError(`${what} is between 0 and 600 minutes.`); return n; };
+      let any = false;
+      if (a.walk_minutes !== undefined) { mv.walk = minutes(a.walk_minutes, 'Walking'); any = true; }
+      if (a.other_minutes !== undefined) { mv.other = minutes(a.other_minutes, 'Other activity'); any = true; }
+      if (a.other_activity !== undefined) { mv.what = a.other_activity; any = true; }
+      if (a.strength !== undefined) { mv.lift = a.strength === true; any = true; }
+      if (!any) throw new ToolError('Give at least one of walk_minutes, other_minutes, other_activity or strength.');
+      const clean = cleanMove(mv);
+      if (clean) d.move = clean; else delete d.move;
+      await saveDay(env, me, a.date, d);
+      const gd = goalsAt(goals, a.date);
+      return { date: a.date, exercise: exerciseOut(d, gd), everything_complete: complete(d) && sleepDone(d, gd) && moveDone(d, gd) };
+    }
+    case 'get_streaks': {
+      const today = a.today;
+      if (!DATE_RE.test(today || '') || Number.isNaN(Date.parse(today + 'T12:00:00Z'))) throw new ToolError('today looks like 2026-01-31.');
+      const { results } = await env.DB.prepare('SELECT date, data FROM days WHERE user_id = ? AND date >= ? AND date <= ?').bind(me.id, addDays(today, -70), today).all();
+      const days = {};
+      for (const r of results) days[r.date] = JSON.parse(r.data);
+      const st = JSON.parse(me.state), best = { food: st.best, sleep: st.bestSleep, move: st.bestMove, all: st.bestAll };
+      const name = { food: 'food', sleep: 'sleep', move: 'exercise', all: 'everything' }, out = {};
+      for (const k of KINDS) {
+        const current = streakOf(days, k, goals, today);
+        out[name[k]] = { current, best: Math.max(current, best[k] || 0), done_today: doneFor(k, days[today], goalsAt(goals, today)) };
+      }
+      return { today, streaks: out, goals: { bed_time: hhmm(goals.bed), wake_time: hhmm(goals.wake), sleep_hours: goals.sleep, exercise_minutes: goals.move }, rest_days: { food: st.tokens || 0, sleep: st.tokensSleep || 0, exercise: st.tokensMove || 0 }, note: 'Streaks count complete days in a row, looking back up to 70 days. A rest day keeps one streak going without adding to it. Each streak has its own rest days (up to 2): food earns one by planning a day ahead, sleep and exercise earn one at every 14-day streak.' };
+    }
+    case 'set_goals': {
+      const range = { kcal: [1000, 6000], protein: [20, 400], exercise_minutes: [5, 300] };
+      for (const [k, [lo, hi]] of Object.entries(range)) if (a[k] !== undefined && !(Number(a[k]) >= lo && Number(a[k]) <= hi)) throw new ToolError(`${k} is between ${lo} and ${hi}.`);
+      const g = goalsOf(me), bed = a.bed_time === undefined ? undefined : parseTime(a.bed_time), wake = a.wake_time === undefined ? undefined : parseTime(a.wake_time);
+      if (bed === null || wake === null) throw new ToolError('Times look like "23:00" (24-hour).');
+      if ((bed ?? g.bed) === (wake ?? g.wake)) throw new ToolError('Bedtime and wake-up time can’t be the same.');
+      const today = DATE_RE.test(a.today || '') && !Number.isNaN(Date.parse(a.today + 'T12:00:00Z')) ? a.today : new Date().toISOString().slice(0, 10);
+      applyGoals(g, { kcal: a.kcal, p: a.protein, bed, wake, move: a.exercise_minutes }, today);
+      await env.DB.prepare('UPDATE users SET goals = ? WHERE id = ?').bind(JSON.stringify(g), me.id).run();
+      return { goals: { kcal: g.kcal, protein: g.p, bed_time: hhmm(g.bed), wake_time: hhmm(g.wake), sleep_hours: g.sleep, exercise_minutes: g.move } };
+    }
     case 'get_friends_meals': {
       const data = await (await h.feed(env, me)).json();
       return {
@@ -450,7 +524,8 @@ async function adminTool(name, a, env) {
 const INSTRUCTIONS = `Play With Food is a cozy pixel-art food tracker. Each day has four meals: breakfast, lunch, dinner and snacks.
 Dates are the person's local calendar dates (YYYY-MM-DD); use today's date from your own context.
 To log food: search_foods to get ids, then add_to_meal. Foods that can hold things (bowls, bread, tortillas, pizza, salads, plates of pasta…) take other foods as contents, one level deep. Drinks sit on their own.
-Planning ahead is encouraged: a day with breakfast, lunch and dinner planned is "fully planned", and marking every planned meal eaten (set_eaten) completes it and grows the streak.
+Planning ahead is encouraged: a day with breakfast, lunch and dinner planned is "fully planned", and marking every planned meal eaten (set_eaten) completes it and grows the food streak.
+The app also tracks sleep and exercise. log_sleep records bedtime and wake-up time (or just hours), filed under the date the person woke up. log_exercise records walking minutes, other active minutes and whether they did a strength workout. Meeting the sleep goal (a goal bedtime and wake-up time) and the exercise goal (set_goals changes them) completes those parts of the day. There are four streaks: food, sleep, exercise, and everything (all three complete the same day). get_streaks shows them; get_days shows each day's sleep and exercise.
 Friends see meals as pixel pictures. Foods always show their standard names. Never invent nutrition for catalog foods.
 Two kinds of foods: the shared catalog everyone picks from, and each person's own foods (ids start with c_). create_my_food, update_my_food and delete_my_food only touch the person's own foods.`;
 const ADMIN_NOTE = `\nThis person is an admin. The admin_ tools change the shared catalog and its pixel art for every user, live. Use them only when the person asks to change the catalog for everyone; for a food just for them, use create_my_food.`;

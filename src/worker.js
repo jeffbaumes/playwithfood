@@ -1,7 +1,7 @@
 // Play With Food API: a single Worker serving /api/* in front of static assets.
 // Storage is D1. Auth is handle + password (PBKDF2) with an HttpOnly session cookie.
 
-import { COOKIE, SESSION_DAYS, PBKDF2_ITER, DATE_RE, HANDLE_RE, SLOTS, enc, now, json, fail, b64, unb64, sha256, hashPassword, sameBytes, cookieValue, sessionCookie, startSession, currentUser, publicUser, ownUser, visOf, readJSON, cleanText, isoDaysAgo, checkLogin, validDay, emptyDay, canSee, FOOD_GROUPS, cleanFood } from './lib.js';
+import { COOKIE, SESSION_DAYS, PBKDF2_ITER, DATE_RE, HANDLE_RE, SLOTS, enc, now, json, fail, b64, unb64, sha256, hashPassword, sameBytes, cookieValue, sessionCookie, startSession, currentUser, publicUser, ownUser, goalsOf, applyGoals, visOf, readJSON, cleanText, isoDaysAgo, checkLogin, validDay, cleanDay, emptyDay, canSee, FOOD_GROUPS, cleanFood } from './lib.js';
 import { oauth, OAUTH_PATHS } from './oauth.js';
 import { mcp } from './mcp.js';
 import { catalogRoute, CatalogError } from './catalogdb.js';
@@ -44,22 +44,20 @@ async function logout(req, env) {
 
 async function updateMe(req, env, me) {
   const body = await readJSON(req);
-  const goals = JSON.parse(me.goals), state = JSON.parse(me.state);
+  const goals = goalsOf(me), state = JSON.parse(me.state);
   let name = me.name, avatar = me.avatar;
   if (body.name !== undefined) name = cleanText(body.name, 40) || me.handle;
   if (body.avatar !== undefined) avatar = cleanText(body.avatar, 40) || me.avatar;
-  if (body.goals) {
-    const k = Number(body.goals.kcal), p = Number(body.goals.p);
-    if (k >= 1000 && k <= 6000) goals.kcal = Math.round(k);
-    if (p >= 20 && p <= 400) goals.p = Math.round(p);
-  }
+  /* A goal change counts from the person's local date (goalsFrom); older days keep the goal they had. */
+  const utc = new Date().toISOString().slice(0, 10), from = DATE_RE.test(body.goalsFrom || '') && !Number.isNaN(Date.parse(body.goalsFrom + 'T12:00:00Z')) ? body.goalsFrom : utc;
+  applyGoals(goals, body.goals, from);
   if (body.state) {
     const s = body.state;
     if (['me', 'followers', 'public'].includes(s.vis)) state.vis = s.vis;
-    for (const k of ['tokens', 'best', 'comebacks']) {
+    for (const k of ['tokens', 'tokensSleep', 'tokensMove', 'best', 'bestSleep', 'bestMove', 'bestAll', 'comebacks']) {
       if (Number.isInteger(s[k]) && s[k] >= 0 && s[k] < 100000) state[k] = s[k];
     }
-    state.tokens = Math.min(2, state.tokens);
+    for (const k of ['tokens', 'tokensSleep', 'tokensMove']) if (state[k] !== undefined) state[k] = Math.min(2, state[k]);
     // Body details for the level-off weight on the day view. Private: only ownUser() returns state.
     if (Number.isInteger(s.height) && s.height >= 48 && s.height <= 90) state.height = s.height; // inches
     if (Number.isInteger(s.age) && s.age >= 13 && s.age <= 100) state.age = s.age;
@@ -95,12 +93,13 @@ async function putDay(req, env, me, date) {
   if (!DATE_RE.test(date)) return fail('That date isn’t valid.');
   const body = await readJSON(req, 48 * 1024);
   if (!validDay(body.data)) return fail('That day doesn’t look right.');
-  if (emptyDay(body.data)) {
+  const data = cleanDay(body.data);
+  if (emptyDay(data)) {
     await env.DB.prepare('DELETE FROM days WHERE user_id = ? AND date = ?').bind(me.id, date).run();
   } else {
     await env.DB.prepare(
       'INSERT INTO days (user_id, date, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, date) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at'
-    ).bind(me.id, date, JSON.stringify(body.data), now()).run();
+    ).bind(me.id, date, JSON.stringify(data), now()).run();
   }
   return json({ ok: true });
 }
@@ -138,7 +137,8 @@ async function getPerson(env, me, handle) {
     const { results } = await env.DB.prepare('SELECT date, data FROM days WHERE user_id = ? AND date >= ? ORDER BY date').bind(owner.id, isoDaysAgo(70)).all();
     for (const r of results) days[r.date] = JSON.parse(r.data);
   }
-  return json({ person: { ...publicUser(owner), ...counts, following, visible, days, best: JSON.parse(owner.state).best || 0 } });
+  const st = JSON.parse(owner.state), g = goalsOf(owner);
+  return json({ person: { ...publicUser(owner), ...counts, following, visible, days, goals: { bed: g.bed, wake: g.wake, sleep: g.sleep, move: g.move, hist: g.hist }, best: st.best || 0 } });
 }
 
 async function follow(env, me, handle, on) {
@@ -290,9 +290,22 @@ async function api(req, env, url) {
   return fail('Not found.', 404);
 }
 
+/* The service worker is served by the Worker so its version always matches what is deployed: a hash of the app's files goes
+   in front of public/sw-src.js. A new deploy means a new /sw.js, which is what makes installed apps update themselves. */
+let swCache = { at: 0, body: '' };
+async function serviceWorker(env, url) {
+  if (!swCache.body || now() - swCache.at > 30000) {
+    const paths = ['/', '/app.js', '/sprites.js', '/manifest.json', '/sw-src.js'];
+    const bodies = await Promise.all(paths.map(async (p) => (await env.ASSETS.fetch(new Request(new URL(p, url)))).text()));
+    swCache = { at: now(), body: `const BUILD = '${(await sha256(bodies.join('\0'))).slice(0, 16)}';\n` + bodies[4] };
+  }
+  return new Response(swCache.body, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'service-worker-allowed': '/', 'x-content-type-options': 'nosniff' } });
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+    if (url.pathname === '/sw.js' && req.method === 'GET') return serviceWorker(env, url);
     if (url.pathname === '/mcp' || OAUTH_PATHS.some((x) => url.pathname.startsWith(x))) {
       try {
         if (url.pathname === '/mcp' && req.method !== 'OPTIONS') return await mcp(req, env, url, { feed, cheer });

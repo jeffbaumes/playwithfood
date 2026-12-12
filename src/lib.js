@@ -77,7 +77,53 @@ function publicUser(u) {
   return { handle: u.handle, name: u.name, avatar: u.avatar };
 }
 function ownUser(u) {
-  return { ...publicUser(u), goals: JSON.parse(u.goals), state: JSON.parse(u.state), admin: !!u.is_admin };
+  return { ...publicUser(u), goals: goalsOf(u), state: JSON.parse(u.state), admin: !!u.is_admin };
+}
+/* Daily goals. Sleep (hours) and exercise (minutes) have defaults, so older accounts need no migration. */
+/* Times are minutes after midnight. The sleep goal is a bedtime and a wake-up time; goals.sleep (hours) follows from them. */
+const DEFAULT_GOALS = { kcal: 2000, p: 100, bed: 23 * 60, wake: 7 * 60, move: 30 };
+const sleepHours = (bed, wake) => ((wake - bed + 1440) % 1440) / 60;
+const goalsOf = (u) => { const g = { ...DEFAULT_GOALS, ...JSON.parse(u.goals) }; g.sleep = sleepHours(g.bed, g.wake); return g; };
+const hhmm = (m) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+/* "22:30" or "10:30 pm" to minutes after midnight, or null. */
+function parseTime(t) {
+  const m = String(t ?? '').trim().toLowerCase().match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/);
+  if (!m) return null;
+  let h = +m[1]; const min = +(m[2] || 0);
+  if (m[3]) { if (h < 1 || h > 12) return null; h = (h % 12) + (m[3] === 'pm' ? 12 : 0); }
+  return h <= 23 && min <= 59 ? h * 60 + min : null;
+}
+/* Goal history. Changing the bedtime, wake-up time or exercise goal must not rewrite past days, so each change is recorded as
+   goals.hist = [{from: 'YYYY-MM-DD', bed, wake, move}, ...] (oldest first). The first entry has from '0000-00-00' and holds the goal
+   before the first change. A day is judged by the entry in force on its date (goalsAt); a change takes effect from the date it was made. */
+const NO_DATE = '0000-00-00';
+function recordGoalChange(goals, before, from) {
+  let h = (goals.hist || []).filter((e) => e.from !== from);
+  if (!h.length) h.push({ from: NO_DATE, bed: before.bed, wake: before.wake, move: before.move });
+  h.push({ from, bed: goals.bed, wake: goals.wake, move: goals.move });
+  h.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+  if (h.length > 40) { h = h.slice(-40); h[0] = { ...h[0], from: NO_DATE }; }
+  goals.hist = h;
+}
+/* The goals in force on a date. */
+function goalsAt(g, date) {
+  let e = null;
+  for (const x of (g && g.hist) || []) { if (x.from <= date) e = x; else break; }
+  return e ? { ...g, bed: e.bed, wake: e.wake, move: e.move, sleep: sleepHours(e.bed, e.wake) } : g;
+}
+/* Applies goal changes in place, ignoring anything out of range. `from` is the local date the change is made, for the history. Returns the goals. */
+function applyGoals(goals, g, from) {
+  if (!g || typeof g !== 'object') return goals;
+  const before = { bed: goals.bed, wake: goals.wake, move: goals.move };
+  const k = Number(g.kcal), p = Number(g.p), bed = Number(g.bed), wake = Number(g.wake), m = Number(g.move);
+  if (k >= 1000 && k <= 6000) goals.kcal = Math.round(k);
+  if (p >= 20 && p <= 400) goals.p = Math.round(p);
+  if (g.bed != null && bed >= 0 && bed < 1440) goals.bed = Math.round(bed / 5) * 5 % 1440;
+  if (g.wake != null && wake >= 0 && wake < 1440) goals.wake = Math.round(wake / 5) * 5 % 1440;
+  if (m >= 5 && m <= 300) goals.move = Math.round(m / 5) * 5;
+  goals.sleep = sleepHours(goals.bed ?? DEFAULT_GOALS.bed, goals.wake ?? DEFAULT_GOALS.wake);
+  if (from && DATE_RE.test(from) && (goals.bed !== before.bed || goals.wake !== before.wake || goals.move !== before.move)) recordGoalChange(goals, before, from);
+  return goals;
 }
 const visOf = (u) => { try { return JSON.parse(u.state).vis || 'followers'; } catch { return 'followers'; } };
 
@@ -119,7 +165,75 @@ function validDay(d) {
   }
   return true;
 }
-const emptyDay = (d) => SLOTS.every((s) => !d[s] || !d[s].items.length) && !d.rest;
+
+/* ---------- Sleep and exercise ----------
+   A day can also carry  sleep: {h, bed, wake}  (hours slept the night before; bed and wake are minutes after midnight,
+   and h follows from them. Entries made by hours alone have no bed or wake)
+   and  move: {walk, other, what, lift}  (walking minutes, other minutes with an optional name, strength workout done). */
+const mins = (v) => { const n = Math.round(Number(v)); return n > 0 ? Math.min(n, 600) : 0; };
+function cleanSleep(s) {
+  if (!s || typeof s !== 'object') return null;
+  const t = (v) => (v != null && Number.isInteger(+v) && +v >= 0 && +v < 1440 ? +v : null), bed = t(s.bed), wake = t(s.wake);
+  if (bed != null && wake != null && bed !== wake) return { h: Math.round(sleepHours(bed, wake) * 100) / 100, bed, wake };
+  const h = Math.round(Number(s.h) * 4) / 4;
+  return h > 0 && h <= 16 ? { h } : null;
+}
+function cleanMove(m) {
+  if (!m || typeof m !== 'object') return null;
+  const o = {};
+  if (mins(m.walk)) o.walk = mins(m.walk);
+  if (mins(m.other)) { o.other = mins(m.other); const what = cleanText(m.what, 30); if (what) o.what = what; }
+  if (m.lift) o.lift = true;
+  return Object.keys(o).length ? o : null;
+}
+/* Copy of a day with its sleep and exercise tidied; empty ones are dropped. */
+function cleanDay(d) {
+  if (!d || typeof d !== 'object') return d;
+  const out = { ...d }, sl = cleanSleep(d.sleep), mv = cleanMove(d.move);
+  if (sl) out.sleep = sl; else delete out.sleep;
+  if (mv) out.move = mv; else delete out.move;
+  return out;
+}
+const emptyDay = (d) => SLOTS.every((s) => !d[s] || !d[s].items.length) && !d.rest && !d.restSleep && !d.restMove && !d.sleep && !d.move;
+
+/* What counts as done. Food: breakfast, lunch and dinner planned and every planned meal eaten.
+   Sleep: at least the sleep goal. Exercise: a strength workout, or walking plus other minutes reaching the goal. */
+const foodDone = (d) => !!d && ['breakfast', 'lunch', 'dinner'].every((s) => d[s] && d[s].items.length)
+  && SLOTS.every((s) => !d[s] || !d[s].items.length || d[s].eaten);
+/* Minutes after noon, so bedtimes either side of midnight compare in order (23:00 is before 01:00). */
+const afterNoon = (m) => (m - 720 + 1440) % 1440;
+const GRACE = 30; // minutes of slack on bedtime and on sleep length
+const sleepDone = (d, g) => !!(d && d.sleep && d.sleep.h * 60 >= g.sleep * 60 - GRACE
+  && (d.sleep.bed == null || afterNoon(d.sleep.bed) <= afterNoon(g.bed) + GRACE));
+const activeMinutes = (d) => (d && d.move ? (d.move.walk || 0) + (d.move.other || 0) : 0);
+const moveDone = (d, g) => !!(d && d.move && (d.move.lift || activeMinutes(d) >= g.move));
+const KINDS = ['food', 'sleep', 'move', 'all'];
+function doneFor(kind, d, g) {
+  if (kind === 'food') return foodDone(d);
+  if (kind === 'sleep') return sleepDone(d, g);
+  if (kind === 'move') return moveDone(d, g);
+  return foodDone(d) && sleepDone(d, g) && moveDone(d, g);
+}
+/* Rest days are per streak: d.rest covers food, d.restSleep covers sleep, d.restMove covers exercise.
+   A day is 'done', 'rest' (covered by a rest day) or 'miss'. For everything, each part must be done or covered. */
+const REST_KEY = { food: 'rest', sleep: 'restSleep', move: 'restMove' };
+function statusFor(kind, d, g) {
+  if (kind === 'all') {
+    const ps = ['food', 'sleep', 'move'].map((k) => statusFor(k, d, g));
+    return ps.every((x) => x === 'done') ? 'done' : ps.every((x) => x !== 'miss') ? 'rest' : 'miss';
+  }
+  return doneFor(kind, d, g) ? 'done' : d && d[REST_KEY[kind]] ? 'rest' : 'miss';
+}
+const addDays = (date, n) => new Date(Date.parse(date + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+/* Complete days in a row ending today (or yesterday), each judged by the goals in force on its date. Rest days keep a streak going without adding to it. */
+function streakOf(days, kind, g, today) {
+  let n = 0;
+  for (let i = 1; i <= 400; i++) {
+    const date = addDays(today, -i), st = statusFor(kind, days[date], goalsAt(g, date));
+    if (st === 'done') n++; else if (st === 'rest') continue; else break;
+  }
+  return n + (doneFor(kind, days[today], goalsAt(g, today)) ? 1 : 0);
+}
 
 async function canSee(env, viewer, owner) {
   if (viewer.id === owner.id) return true;
@@ -145,4 +259,4 @@ function cleanFood(b) {
   };
 }
 
-export { COOKIE, SESSION_DAYS, PBKDF2_ITER, DATE_RE, HANDLE_RE, SLOTS, enc, now, json, fail, b64, unb64, sha256, hashPassword, sameBytes, cookieValue, sessionCookie, startSession, currentUser, publicUser, ownUser, visOf, readJSON, cleanText, isoDaysAgo, checkLogin, validDay, emptyDay, canSee, FOOD_GROUPS, cleanFood };
+export { COOKIE, SESSION_DAYS, PBKDF2_ITER, DATE_RE, HANDLE_RE, SLOTS, enc, now, json, fail, b64, unb64, sha256, hashPassword, sameBytes, cookieValue, sessionCookie, startSession, currentUser, publicUser, ownUser, goalsOf, goalsAt, applyGoals, DEFAULT_GOALS, sleepHours, hhmm, parseTime, visOf, readJSON, cleanText, isoDaysAgo, checkLogin, validDay, cleanDay, cleanSleep, cleanMove, emptyDay, foodDone, sleepDone, moveDone, activeMinutes, doneFor, statusFor, REST_KEY, streakOf, addDays, KINDS, canSee, FOOD_GROUPS, cleanFood };
