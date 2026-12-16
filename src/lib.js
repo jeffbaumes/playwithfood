@@ -1,5 +1,5 @@
 // Shared helpers for the API, OAuth and MCP: responses, hashing, sessions, sign-in, validation.
-import { SLOTS, DATE_RE, TF, MAX_SERVINGS, FOOD_GROUPS, cleanText, DEFAULT_GOALS, sleepHours, normGoals, recordGoalChange, goalsAt, applyGoals, cleanSleep, cleanMove, foodDone, sleepDone, moveDone, activeMinutes, doneFor, statusFor, REST_KEY, KINDS, addDays } from '../public/shared.js';
+import { SLOTS, DATE_RE, TF, MAX_SERVINGS, FOOD_GROUPS, cleanText, DEFAULT_GOALS, sleepHours, normGoals, recordGoalChange, goalsAt, applyGoals, cleanSleep, cleanMove, foodDone, sleepDone, moveDone, activeMinutes, doneFor, statusFor, REST_KEY, KINDS, addDays, cleanNv, cleanGs } from '../public/shared.js';
 
 const COOKIE = 'pwf_s';
 const SESSION_DAYS = 60;
@@ -159,12 +159,13 @@ function cleanItems(items) {
     if (typeof it.tf === 'string' && Object.hasOwn(TF, it.tf)) o.tf = it.tf; // otherwise null, as the app writes it
     if (it.label != null) { const l = cleanText(typeof it.label === 'string' ? it.label : '', 40); if (l) o.label = l; }
     if (it.in != null) o._in = it.in;
-    if (it.nv && typeof it.nv === 'object') o.nv = { kcal: num(it.nv.kcal, 5000), p: num(it.nv.p, 500), c: num(it.nv.c, 1000), f: num(it.nv.f, 500) };
+    if (it.nv && typeof it.nv === 'object') o.nv = cleanNv(it.nv);
     if (it.cf && typeof it.cf === 'object') { try { o.cf = cleanFood(it.cf); } catch { /* a bad copy is dropped; the food is looked up by id */ } }
     if (it.fd && typeof it.fd === 'object') {
       const name = cleanText(it.fd.name, 40);
       if (name) {
         o.fd = { name, serv: cleanText(it.fd.serv, 30) || '1 serving', kcal: num(it.fd.kcal, 5000), p: num(it.fd.p, 500), f: num(it.fd.f, 500), c: num(it.fd.c, 1000) };
+        if (num(it.fd.gw, 5000) > 0) o.fd.gw = num(it.fd.gw, 5000);
         if (it.fd.gs && typeof it.fd.gs === 'object') {
           const gs = {};
           for (const k of ['fruit', 'veg', 'grain', 'protein', 'dairy']) { const n = Number(it.fd.gs[k]); if (n > 0 && n <= 10) gs[k] = Math.round(n * 100) / 100; }
@@ -224,12 +225,16 @@ function cleanFood(b) {
   if (!name) throw new UserError('Give the food a name.');
   const icon = cleanText(b.icon, 40);
   if (!/^[a-z0-9_]+(:[a-zA-Z]{1,3})?$/.test(icon)) throw new UserError('Pick an icon for the food.');
-  return {
+  const food = {
     name, icon,
     g: FOOD_GROUPS.includes(b.g) ? b.g : 'treat',
     serv: cleanText(b.serv, 30) || '1 serving',
     kcal: num(b.kcal, 5000), p: num(b.p, 500), f: num(b.f, 500), c: num(b.c, 1000),
   };
+  // Optional: the food groups one serving counts toward (otherwise one serving of its group), and grams in a serving.
+  const gs = cleanGs(b.gs); if (gs) food.gs = gs;
+  if (num(b.gw, 5000) > 0) food.gw = num(b.gw, 5000);
+  return food;
 }
 
 export { UserError, COOKIE, SESSION_DAYS, PBKDF2_ITER, LEGACY_ITER, DATE_RE, HANDLE_RE, SLOTS, enc, now, json, fail, b64, unb64, sha256, hashPassword, sameBytes, cookieValue, sessionCookie, startSession, currentUser, publicUser, ownUser, goalsOf, goalsAt, applyGoals, DEFAULT_GOALS, sleepHours, hhmm, parseTime, visOf, readJSON, cleanText, isoDaysAgo, checkLogin, validDay, cleanItems, cleanMeal, ItemError, MAX_SERVINGS, cleanDay, cleanSleep, cleanMove, emptyDay, foodDone, sleepDone, moveDone, activeMinutes, doneFor, statusFor, REST_KEY, addDays, KINDS, canSee, FOOD_GROUPS, cleanFood };

@@ -77,6 +77,12 @@ const STREAKS = [['food',null,'Food'],['sleep','moon','Sleep'],['move','shoe','E
 let STATUS=null;
 const streak = (kind='food') => (STATUS?STATUS.streaks[kind].before:0) + (doneFor(kind,peek(DAYS,keyOf(0)),goalsFor(0))?1:0);
 const bestOf = kind => Math.max(streak(kind), ME.state[bestKey[kind]]||0);
+/* Exercise: calories burned come off what you ate (net calories). Weight is in pounds in About you. */
+const kgOf = () => (ME && ME.state.weight ? ME.state.weight/2.20462 : 0);
+const burnOfDay = d => Rules.burnOf(d && d.move, kgOf());
+const EXL = Object.fromEntries(Rules.EXERCISES.map(([k,l])=>[k,l]));
+const wtShort = f => Rules.weightText(f).replace(/ \(.*\)$/,'');
+const viewOfItem = it => Rules.viewOf(it, RC);
 const fmtH = h => Math.floor(h)+'h'+(h%1?' '+Math.round(h%1*60)+'m':'');
 const hasHistory = () => Object.keys(DAYS).some(k=>offsetOfKey(k)<-1 && mealsOfD(DAYS[k]).some(m=>m.items.length));
 const comeback = () => hasHistory() && !isComplete(-1) && !isRest(-1);
@@ -249,8 +255,9 @@ async function boot(){
 function renderHud(){
   const all=[], eaten=[];
   mealsOfD(day(sel)).forEach(m=>{ all.push(...m.items); if (m.eaten) eaten.push(...m.items); });
-  const A=nut(all), E=nut(eaten);
-  const bars=[['Cal','kcal',ME.goals.kcal,'--butter',''],['Protein','p',ME.goals.p,'--berry','g'],['Carbs','c',Math.round(ME.goals.kcal*.5/4),'--mint','g'],['Fat','f',Math.round(ME.goals.kcal*.3/9),'--sky','g']];
+  const A=nut(all), E=nut(eaten), burn=burnOfDay(day(sel));
+  if (burn){ E.kcal-=burn; A.kcal-=burn; }   // exercise counts as negative calories, so a workout before eating leaves more room
+  const bars=[[burn?'Net cal':'Cal','kcal',ME.goals.kcal,'--butter',''],['Protein','p',ME.goals.p,'--berry','g'],['Carbs','c',Rules.carbGoal(ME.goals),'--mint','g'],['Fat','f',Rules.fatGoal(ME.goals),'--sky','g']];
   /* 16 segments span the goal; once the day goes over, they span the total, a line marks the goal and the part past it turns checkered. */
   const segs=(e,a,t)=>{ const span=Math.max(t,a); let h='', crossed=false; for(let i=0;i<16;i++){ const cut=(i+.5)/16*span, x=cut>t&&a>=cut, gx=x&&!crossed; if (x) crossed=true; h+=`<i class="${e>=cut?'on':a>=cut?'plan':''}${x?' x':''}${gx?' gx':''}"></i>`; } return h; };
   const note=(e,a,t,u)=>{ const pl=a-e, plan=pl>=.5?`<span>+${fmt(pl)}${u} planned</span> · `:'';
@@ -262,7 +269,7 @@ function renderHud(){
   $('hud').innerHTML = `
    <div class="hud-top"><div class="brand">play<span>with</span>food</div>
     <button class="streak" data-act="tab" data-tab="me" aria-label="Streaks in days: ${STREAKS.map(([k,,l])=>l.toLowerCase()+' '+streak(k)).join(', ')}">${pills}</button></div>
-   <div class="bars">${bars.map(([l,k,t,c,u])=>`<div class="bar ${E[k]>t+.5?'over':''}" style="--c:var(${c})" title="${l}: ${fmt(E[k])}${u} eaten, ${fmt(A[k]-E[k])}${u} planned, goal ${fmt(t)}${u}"><div class="bar-h"><b>${l}</b><span><strong>${fmt(E[k])}</strong> of ${fmt(t)}${u}</span></div><div class="seg">${segs(E[k],A[k],t)}</div><div class="bar-n">${note(E[k],A[k],t,u)}</div></div>`).join('')}</div>
+   <div class="bars">${bars.map(([l,k,t,c,u])=>`<div class="bar ${E[k]>t+.5?'over':''}" style="--c:var(${c})" title="${l}: ${fmt(E[k])}${u} eaten, ${fmt(A[k]-E[k])}${u} planned, goal ${fmt(t)}${u}${k==='kcal'&&burn?`, after ${fmt(burn)} burned by exercise`:''}"><div class="bar-h"><b>${l}</b><span><strong>${fmt(E[k])}</strong> of ${fmt(t)}${u}</span></div><div class="seg">${segs(E[k],A[k],t)}</div><div class="bar-n">${k==='kcal'&&burn?`<span>−${fmt(burn)} exercise</span> · `:''}${note(E[k],A[k],t,u)}</div></div>`).join('')}</div>
    <div class="groups">${pipsHTML(A.gs, E.gs)}</div>`;
 }
 
@@ -301,11 +308,12 @@ function vToday(){
       ${plate(m,'pl',WIDE.matches?3:2)}
       <div class="meal-b"><div class="meal-h"><h3>${l}</h3>${empty?'':`<span class="kcal">${fmt(n.kcal)} cal</span>`}</div>
       ${empty?`<span class="hint">+ Add ${l.toLowerCase()}</span>`:`<p class="meal-items">${esc(describe(m).join(', '))}</p>
+      <p class="meal-mac"><span>${fmt(n.p)}g protein</span><span>${fmt(n.c)}g carbs</span><span>${fmt(n.f)}g fat</span></p>
       <div class="meal-a">${m.eaten?`<button class="chip go" data-act="eat" data-slot="${s}">Eaten ${mark('check')}</button>`:`<button class="chip" data-act="eat" data-slot="${s}">Ate it</button>`}<button class="chip soft" data-act="share" data-slot="${s}">Share</button></div>`}
       </div></article>`; });
   if (sel<=0) h+=trackCards(d);
   if (mealsOfD(d).some(m=>m.items.length)) h+=`<button class="linkbtn" data-act="shareday">Share this whole day</button>`;
-  const kcal=nut(mealsOfD(d).flatMap(m=>m.items)).kcal;
+  const kcal=nut(mealsOfD(d).flatMap(m=>m.items)).kcal-burnOfDay(d);
   if (kcal>0){ const S=ME.state;
     if (S.age && S.age<18) { /* Adult formula and adult BMI cut-off: not meaningful for a growing body, so nothing is shown. */ }
     else if (!(S.height&&S.age&&S.sex)) h+=`<p class="sub level-off">Add your height, age and sex on the Me tab to see the weight this day would level off at.</p>`;
@@ -323,12 +331,29 @@ function trackCards(d){
     <p class="sub">Goal: bed by ${fmtT(g.bed)}, up at ${fmtT(g.wake)}.${sl&&sl_.bed==null?` Logged as ${fmtH(sl)} with no times.`:''}</p>
     <div class="track-row"><label class="tlabel">Went to bed<input type="time" data-time="bed" value="${sl_.bed!=null?hhmm(sl_.bed):''}" aria-label="Bedtime"></label><label class="tlabel">Woke up<input type="time" data-time="wake" value="${sl_.wake!=null?hhmm(sl_.wake):''}" aria-label="Wake-up time"></label></div>
     <div class="tfs"><button class="tf ${onTime?'on':''}" data-act="sched">On schedule${onTime?mark('check'):''}</button>${sl?`<button class="tf" data-act="sleepclear">Clear</button>`:''}</div></article>
-    <article class="track ${mOk?'done':''}"><div class="track-h">${spr('shoe')}<h3>Exercise</h3><span class="kcal">${mins?mins+' min':'goal '+g.move+' min'}${mOk?mark('check'):''}</span></div>
-    <div class="track-row"><b>Walk</b>${step('walkstep',5,(mv.walk||0)+' min')}</div>
-    ${chips('walk',[10,20,30,45,60],mv.walk,v=>v)}
-    <div class="track-row"><b>Other${mv.what?` <span class="sub">(${esc(mv.what)})</span>`:''}</b>${step('otherstep',5,(mv.other||0)+' min')}</div>
-    <div class="tfs"><button class="tf ${mv.lift?'on':''}" data-act="lift">Strength workout${mv.lift?mark('check'):''}</button></div></article>`;
+    ${moveCard(d, g, mv, mins, mOk, chips)}`;
 }
+/* Exercise: walking has quick picks; each kind logged gets a stepper; more kinds are one tap away. Calories burned come off the day. */
+let exMore=false;
+function moveCard(d, g, mv, mins, mOk, chips){
+  const list=Rules.exerciseList(mv).filter(([k])=>k!=='walk'), burn=burnOfDay(d), have=new Set(list.map(([k])=>k));
+  const row=([k,min])=>`<div class="track-row"><b>${esc(EXL[k])}${k==='other'&&mv.what?` <span class="sub">(${esc(mv.what)})</span>`:''}</b><div class="stepper"><button data-act="exstep" data-k="${k}" data-d="-5" aria-label="Less ${esc(EXL[k].toLowerCase())}">${mark('minus')}</button><span>${min} min</span><button data-act="exstep" data-k="${k}" data-d="5" aria-label="More ${esc(EXL[k].toLowerCase())}">${mark('plus')}</button></div></div>`;
+  return `<article class="track ${mOk?'done':''}"><div class="track-h">${spr('shoe')}<h3>Exercise</h3><span class="kcal">${mins?mins+' min':'goal '+g.move+' min'}${burn?` · ${fmt(burn)} cal`:''}${mOk?mark('check'):''}</span></div>
+    ${row(['walk', mv.walk||0])}
+    ${chips('walk',[10,20,30,45,60],mv.walk,v=>v)}
+    ${list.map(row).join('')}
+    ${exMore?`<div class="field">Add exercise<div class="tfs">${Rules.EXERCISES.filter(([k])=>k!=='walk'&&!have.has(k)).map(([k,l])=>`<button class="tf" data-act="exadd" data-k="${k}">+ ${esc(l)}</button>`).join('')}</div></div>`:''}
+    <div class="tfs">${exMore?'':`<button class="tf" data-act="exmore">+ Run, bike, swim…</button>`}<button class="tf ${mv.lift?'on':''}" data-act="lift">Strength workout${mv.lift?mark('check'):''}</button></div>
+    ${burn?`<p class="sub">About ${fmt(burn)} calories burned, taken off today’s calories.${ME.state.weight?'':' Add your weight on the Me tab for a closer number.'}</p>`:''}</article>`;
+}
+function exSet(d, k, v){
+  if (k==='walk'||k==='other') return moveSet(d, k, v);
+  const m={...(d.move||{})}, ex={...(m.ex||{})};
+  if (v>0) ex[k]=v; else delete ex[k];
+  if (Object.keys(ex).length) m.ex=ex; else delete m.ex;
+  if (Object.keys(m).length) d.move=m; else delete d.move;
+}
+const exMin = (d, k) => { const m=d.move||{}; return (k==='walk'||k==='other' ? m[k] : m.ex&&m.ex[k]) || 0; };
 /* Change today's (or a past day's) sleep or exercise, save it, and celebrate when a goal is newly met. */
 function setSleep(d, key, mins){
   const g=goalsFor(sel), s={...(d.sleep||{}), [key]:mins};
@@ -336,6 +361,12 @@ function setSleep(d, key, mins){
   if (s.bed===s.wake) return;
   d.sleep={h:Math.round(((s.wake-s.bed+1440)%1440)/60*100)/100, bed:s.bed, wake:s.wake};
 }
+/* Weight and goal weight on the Me tab. */
+document.addEventListener('change', e=>{ const k=e.target.dataset&&e.target.dataset.state; if (!k) return;
+  const v=parseFloat(e.target.value), st={...ME.state};
+  if (Number.isFinite(v) && v>=60 && v<=1000) st[k]=Math.round(v*10)/10; else if (!e.target.value){ delete st[k]; } else { toast('mystery','Weights go from 60 to 1000 lb.'); return; }
+  const patch={...st}; if (!e.target.value) patch[k]=null;
+  saveMe({state:patch}); ME.state=st; render(); });
 document.addEventListener('change', e=>{ const k=e.target.dataset&&e.target.dataset.time; if (!k||!e.target.value) return;
   const [h,m]=e.target.value.split(':').map(Number); track(d=>setSleep(d,k,h*60+m)); });
 function moveSet(d, key, v){
@@ -428,6 +459,9 @@ function vMe(){
   h+=`</div><div class="sec-h"><h2>Goals</h2></div><div class="rowcard">
     <div class="row">Daily calories<div class="stepper"><button data-act="goal" data-k="kcal" data-d="-100" aria-label="Less">${mark('minus')}</button>${fmt(ME.goals.kcal)}<button data-act="goal" data-k="kcal" data-d="100" aria-label="More">${mark('plus')}</button></div></div>
     <div class="row">Protein<div class="stepper"><button data-act="goal" data-k="p" data-d="-10" aria-label="Less">${mark('minus')}</button>${ME.goals.p}g<button data-act="goal" data-k="p" data-d="10" aria-label="More">${mark('plus')}</button></div></div>
+    <div class="row">Carbs<div class="stepper"><button data-act="goal" data-k="c" data-d="-5" aria-label="Less">${mark('minus')}</button>${Rules.carbGoal(ME.goals)}g<button data-act="goal" data-k="c" data-d="5" aria-label="More">${mark('plus')}</button></div></div>
+    <div class="row">Fat<div class="stepper"><button data-act="goal" data-k="f" data-d="-5" aria-label="Less">${mark('minus')}</button>${Rules.fatGoal(ME.goals)}g<button data-act="goal" data-k="f" data-d="5" aria-label="More">${mark('plus')}</button></div></div>
+    <div class="row">Calculator<button class="chip" data-act="calc">Work out my goals</button></div>
     <div class="row">Bedtime<div class="stepper"><button data-act="goal" data-k="bed" data-d="-15" aria-label="Earlier">${mark('minus')}</button>${fmtT(GOALS0(ME.goals).bed)}<button data-act="goal" data-k="bed" data-d="15" aria-label="Later">${mark('plus')}</button></div></div>
     <div class="row">Wake up<div class="stepper"><button data-act="goal" data-k="wake" data-d="-15" aria-label="Earlier">${mark('minus')}</button>${fmtT(GOALS0(ME.goals).wake)}<button data-act="goal" data-k="wake" data-d="15" aria-label="Later">${mark('plus')}</button></div></div>
     <div class="row">Sleep<span class="sub">${fmtH(GOALS0(ME.goals).sleep)} a night</span></div>
@@ -439,7 +473,11 @@ function vMe(){
     <div class="row">Age${stepper('age', S.age||'—')}</div>
     <div class="row">Sex<div class="seg-ctl">${[['m','Male'],['f','Female']].map(([k,l])=>`<button class="${S.sex===k?'on':''}" data-act="sex" data-v="${k}">${l}</button>`).join('')}</div></div>
     <div class="row">Activity<div class="seg-ctl">${Object.entries(ACT).map(([k,[l]])=>`<button class="${(S.act||'low')===k?'on':''}" data-act="actlvl" data-v="${k}">${l}</button>`).join('')}</div></div>
-    <div class="sub">${S.age&&S.age<18?'Under 18, the weight estimate stays off. It’s made for adults.':'Used to show the weight each day’s calories would level off at (adults only).'} Nobody else sees these.</div></div>`;
+    <div class="sub">Activity is your everyday life without workouts: exercise you log counts on its own.</div>
+    <div class="row">Weight<label class="unit"><input type="number" inputmode="decimal" min="60" max="1000" step="0.1" data-state="weight" value="${S.weight||''}" placeholder="—" aria-label="Weight in pounds"> lb</label></div>
+    <div class="row">Goal weight<label class="unit"><input type="number" inputmode="decimal" min="60" max="1000" step="0.1" data-state="goalWeight" value="${S.goalWeight||''}" placeholder="—" aria-label="Goal weight in pounds"> lb</label></div>
+    ${S.goalWeight&&S.weight&&S.goalWeight!==S.weight?`<div class="row">${S.goalWeight<S.weight?'Lose':'Gain'} per week<div class="seg-ctl">${(S.goalWeight<S.weight?[0.5,1,1.5,2]:[0.25,0.5]).map(v=>`<button class="${(S.rate||(S.goalWeight<S.weight?1:0.5))===v?'on':''}" data-act="rate" data-v="${v}">${v} lb</button>`).join('')}</div></div>`:''}
+    <div class="sub">${S.age&&S.age<18?'Under 18, the weight estimate and calculator stay off. They’re made for adults.':'Used to work out your goals, the calories exercise burns, and the weight each day’s calories would level off at (adults only).'} Nobody else sees these.</div></div>`;
   h+=installCard();
   h+=`<div class="sec-h"><h2>AI apps</h2><span>${APPS?APPS.length:''}</span></div><div class="rowcard">
     <div class="sub">Let an AI app like Claude log, plan and check off your meals. Add this address as a connector (an MCP server), then sign in when it asks.</div>
@@ -456,12 +494,12 @@ function vMe(){
 
 function vPantry(){
   let h='';
-  h+=`<div class="sec-h"><h2>Saved meals</h2><span>${SAVED.length}</span></div><div class="rowcard">`;
-  if (!SAVED.length) h+=`<div class="sub">Build a meal, then tap Save meal to reuse it here.</div>`;
-  SAVED.forEach((s,i)=>{ h+=`<div class="saved">${plate(s.m,'',1)}<div><b>${esc(s.name)}</b><small>${fmt(nut(s.m.items).kcal)} cal · ${s.m.items.length} food${s.m.items.length===1?'':'s'}</small></div><button class="linkbtn" data-act="renamesaved" data-i="${i}">Rename</button><button class="linkbtn del" data-act="delsaved" data-i="${i}">Delete</button></div>`; });
+  h+=`<div class="sec-h"><h2>Saved meals</h2><span>${SAVED.length}</span></div><div class="rowcard"><button class="chip go" style="justify-self:start" data-act="newsaved">New saved meal</button>`;
+  if (!SAVED.length) h+=`<div class="sub">Make a meal you eat often, or build one on a day and tap Save meal. Then add it to any day in one tap.</div>`;
+  SAVED.forEach((s,i)=>{ const n=nut(s.m.items); h+=`<div class="saved">${plate(s.m,'',1)}<div><b>${esc(s.name)}</b><small>${fmt(n.kcal)} cal · ${fmt(n.p)}g P · ${fmt(n.c)}g C · ${fmt(n.f)}g F · ${s.m.items.length} food${s.m.items.length===1?'':'s'}</small></div><button class="linkbtn" data-act="editsaved" data-i="${i}">Edit</button><button class="linkbtn del" data-act="delsaved" data-i="${i}">Delete</button></div>`; });
   h+=`</div><div class="sec-h"><h2>My foods</h2><span>${MINE.length}</span></div><div class="rowcard"><button class="chip go" style="justify-self:start" data-act="newfood">New food</button>`;
   if (!MINE.length) h+=`<div class="sub">Make foods that aren’t in the list, like a family recipe or a café order. Set the calories, protein, carbs and fat, and pick an icon.</div>`;
-  MINE.forEach(d=>{ h+=`<div class="saved"><span class="plbox" style="width:36px">${iconImg(d.icon)}</span><div><b>${esc(d.name)}</b><small>${fmt(d.kcal)} cal · ${fmt(d.p)}g P · ${fmt(d.c)}g C · ${fmt(d.f)}g F · ${esc(d.serv)}</small></div><button class="linkbtn" data-act="editfood" data-id="${d.id}">Edit</button><button class="linkbtn del" data-act="delfood" data-id="${d.id}">Delete</button></div>`; });
+  MINE.forEach(d=>{ const w=d.gw?` (${fmt(d.gw)} ${d.g==='drink'?'ml':'g'})`:''; h+=`<div class="saved"><span class="plbox" style="width:36px">${iconImg(d.icon)}</span><div><b>${esc(d.name)}</b><small>${fmt(d.kcal)} cal · ${fmt(d.p)}g P · ${fmt(d.c)}g C · ${fmt(d.f)}g F · ${esc(d.serv)}${w}</small></div><button class="linkbtn" data-act="editfood" data-id="${d.id}">Edit</button><button class="linkbtn del" data-act="delfood" data-id="${d.id}">Delete</button></div>`; });
   h+=`</div>`;
   return h;
 }
@@ -483,6 +521,29 @@ function render(){
 }
 
 /* ---------- Sheets ---------- */
+/* The goal calculator: shows its working from About you, and sets the goals only when you say so. */
+function calcSheet(){
+  const S=ME.state, r=Rules.planGoals(S), date=r.weeks?new Date(Date.now()+r.weeks*7*864e5).toLocaleDateString('en-US',{month:'long',year:'numeric'}):'';
+  let body;
+  if (r.missing) body=`<div class="empty-note">Add your ${r.missing.join(', ')} under About you on the Me tab, then come back.</div>`;
+  else if (r.error) body=`<div class="empty-note">${esc(r.error)}</div>${r.maint?`<div class="rowcard"><div class="row">To stay where you are<b>${fmt(r.maint)} cal</b></div></div>`:''}`;
+  else body=`<div class="rowcard">
+      <div class="row">To stay where you are<b>${fmt(r.maint)} cal</b></div>
+      <div class="sub">${S.weight} lb, ${Math.floor(S.height/12)}′${S.height%12}″, ${S.age}, ${S.sex==='m'?'male':'female'}, ${ACT[S.act||'low'][0].toLowerCase()} activity.</div>
+      ${r.weeks?`<div class="row">${r.losing?'Losing':'Gaining'} ${r.rate} lb a week<span class="sub">${r.weeks} weeks, around ${esc(date)}</span></div>`:`<div class="sub">${S.goalWeight&&S.goalWeight!==S.weight?'':'Add a goal weight to aim for a change. '}These keep you where you are.</div>`}
+    </div>
+    <div class="rowcard calc-out">
+      <div class="row">Calories<b>${fmt(r.kcal)} a day</b></div>
+      <div class="row">Protein<b>${r.p}g</b></div>
+      <div class="row">Carbs<b>${r.c}g</b></div>
+      <div class="row">Fat<b>${r.f}g</b></div>
+      <div class="sub">Protein is 0.8 g per pound of your goal weight, fat is 30% of calories, and carbs fill the rest. Exercise you log comes off what you eat, so active days leave room for more.</div>
+      ${r.notes.map(n=>`<div class="sub"><b>${esc(n)}</b></div>`).join('')}
+    </div>
+    <button class="big-btn" data-act="usecalc">Use these goals</button>
+    <p class="sub" style="margin:0">A starting point from the Mifflin-St Jeor formula, not medical advice. Your goals now: ${fmt(ME.goals.kcal)} cal, ${ME.goals.p}g protein.</p>`;
+  openSheet(`<div class="s-head"><h2>Goal calculator</h2><button class="chip soft" data-act="close">Close</button></div><div class="s-body">${body}</div>`, true);
+}
 function accountSheet(){
   openSheet(`<div class="s-head"><h2>Account</h2><button class="chip soft" data-act="close">Close</button></div><div class="s-body">
    <div class="rowcard">
@@ -513,7 +574,7 @@ async function followersSheet(){
    ${r.blocked.length?`<div class="sec-h"><h2>Blocked</h2></div>`+r.blocked.map(p=>row(p,b('funblock',p.handle,'Unblock'))).join(''):''}</div>`, true);
 }
 function openSheet(html, tall){ const s=$('sheet'); s.className='sheet'+(tall?' tall':''); s.innerHTML=`<div class="grab"></div>`+html; s.hidden=false; $('scrim').hidden=false; }
-function closeSheet(){ $('sheet').hidden=true; $('scrim').hidden=true; B=null; render(); }
+function closeSheet(){ if (B && B.draft && JSON.stringify(B.draft.items)!==B.orig && !confirm('Throw away this saved meal’s changes?')) return; $('sheet').hidden=true; $('scrim').hidden=true; B=null; render(); }
 function closeSheetIfOpen(){ if(!$('sheet').hidden){ $('sheet').hidden=true; $('scrim').hidden=true; B=null; } }
 
 let B=null, lastBoxes=[];
@@ -535,12 +596,44 @@ function openBuilder(slot, keep){
     B.sel = hit ? (B.sel===hit.i?null:hit.i) : null; renderBuilder(); });
   renderBuilder(); renderCats(); renderGrid();
 }
-const curMeal = () => day(sel)[B.slot];
+/* The builder edits a day's meal, or (B.draft) a saved meal on its own, which isn't on any day. */
+const curMeal = () => B.draft || day(sel)[B.slot];
+function bAct(...ops){
+  if (!B.draft){ const d=act(sel, ...ops); return d && d[B.slot]; }
+  const wrap={[B.slot]:structuredClone(B.draft)}, k=keyOf(0);
+  try { ops.forEach(op=>Rules.applyOp(wrap, op, {food:id=>F[id], date:k, today:k})); } catch(e){ toast('mystery', e.message); return null; }
+  return B.draft=wrap[B.slot];
+}
+const autoName = m => m.items.filter(i=>!isDrink(i)&&!hostOf(m,i)).slice(0,2).map(it=>foodOfItem(it).name).join(' & ')||'My meal';
+function openSavedBuilder(i){
+  const x=i==null?null:SAVED[i];
+  B={slot:'lunch', sel:null, cat:'recent', q:'', hop:-1, draft:{items:x?structuredClone(x.m.items):[], eaten:false}, savedId:x?x.id:null, savedName:x?x.name:''};
+  B.orig=JSON.stringify(B.draft.items); openBuilder(B.slot, true);
+}
+function savedNameSheet(){
+  const m=curMeal(), name=B.savedName||autoName(m);
+  openSheet(`<div class="s-head"><h2>Name this meal</h2><button class="chip soft" data-act="nameback">Back</button></div><div class="s-body">
+    <label class="field">Name<input id="savedNameInput" maxlength="60" value="${esc(name)}"></label>
+    <p class="sub" style="margin:0">${fmt(nut(m.items).kcal)} cal · ${m.items.length} food${m.items.length===1?'':'s'}. Find it under Saved when you add food, and in the Pantry.</p>
+    <button class="big-btn" data-act="dosavemeal">Save meal</button></div>`);
+  setTimeout(()=>{ const n=$('savedNameInput'); if (!n) return; n.focus(); n.select(); n.addEventListener('keydown', e=>{ if (e.key==='Enter'){ e.preventDefault(); document.querySelector('[data-act="dosavemeal"]').click(); } }); },50);
+}
+async function saveNamedMeal(){
+  const v=$('savedNameInput').value.trim().slice(0,60); if (!v){ $('savedNameInput').focus(); return; }
+  const m=curMeal(), copy={items:m.items.map(i=>({...i}))};
+  if (B.savedId){ const r=await api('/saved/'+B.savedId,{method:'PATCH',body:{name:v,m:copy}}); const x=SAVED.find(s=>s.id===B.savedId); if (x){ x.name=r.name; x.m=r.m; } }
+  else { const r=await api('/saved',{method:'POST',body:{name:v,m:copy}}); SAVED.unshift({id:r.id,name:v,m:copy}); }
+  if (B.draft){ B.orig=JSON.stringify(m.items); closeSheet(); toast('star',`Saved “${v}”. Find it under Saved next time.`); return; }
+  B.saved=JSON.stringify(m.items); openBuilder(B.slot,true); toast('star',`Saved “${v}”. Find it under Saved next time.`);
+}
 function editorHTML(m, i){
   const it=m.items[i], f=foodOfItem(it), ni=nut([it]), kids=kidsOf(m,it);
+  const v=viewOfItem(it), wt=Rules.weightText(v, it.q);
   let h=`<div class="b-edit"><div class="b-edit-h"><button class="back" data-act="desel">${mark('back')}Back</button><button class="linkbtn" data-act="rm" style="padding:0">Remove</button></div>
-    <div class="b-edit-h"><strong>${icoOf(it)} ${esc(itemName(it))}</strong><span class="kcal">${fmt(ni.kcal)} cal · ${fmt(ni.p)}g protein</span></div>
-    <div class="b-edit-h"><div class="stepper"><button data-act="qty" data-d="-0.5" aria-label="Less">${mark('minus')}</button><span>${qLabel(it.q)} ${esc(f.serv)}</span><button data-act="qty" data-d="0.5" aria-label="More">${mark('plus')}</button></div><button class="linkbtn" data-act="editnut" style="padding:0">${it.nv?'Edited nutrition':'Edit nutrition'}</button>${!f.custom||it.nv?`<button class="linkbtn" data-act="keepitem" style="padding:0">Save to My foods</button>`:''}</div>
+    <div class="b-edit-h"><strong>${icoOf(it)} ${esc(itemName(it))}</strong></div>
+    <div class="b-edit-h"><div class="stepper"><button data-act="qty" data-d="-0.5" aria-label="Less">${mark('minus')}</button><span>${qLabel(it.q)} ${esc(v.serv||f.serv)}</span><button data-act="qty" data-d="0.5" aria-label="More">${mark('plus')}</button></div>${wt?`<span class="wt">${esc(wt)}</span>`:''}</div>
+    <button class="nutline" data-act="editnut" aria-label="Edit nutrition and food groups"><span>${fmt(ni.kcal)} cal</span><span>${fmt(ni.p)}g P</span><span>${fmt(ni.c)}g C</span><span>${fmt(ni.f)}g F</span><em>${it.nv?'Edited':'Edit'}</em></button>
+    <div class="b-edit-h">${!f.custom||it.nv?`<button class="linkbtn" data-act="keepitem" style="padding:0">Save to My foods</button>`:''}</div>
     ${f.tf.length?`<div class="tfs">${['', ...f.tf].map(t=>`<button class="tf ${(it.tf||'')===t?'on':''}" data-act="tf" data-t="${t}">${ico(it.id,t||null)}${t?TF[t].l:'As is'}</button>`).join('')}</div>`:''}`;
   if (canHold(it)) h+=`<p class="arr-tip">Tap foods below to put them on the ${esc(itemName(it).toLowerCase())}.</p>${kids.length?`<div class="layers">On it: ${kids.map(o=>`<button class="it" data-act="pick" data-i="${o.i}">${ico(o.it.id,o.it.tf)}${esc(itemName(o.it))}</button>`).join('')}</div>`:''}`;
   /* Anything not holding food can itself go on a container (one level deep): beans into a rice bowl. */
@@ -555,20 +648,20 @@ function chipsHTML(m){
 }
 function renderBuilder(){
   const m=curMeal(), n=nut(m.items);
-  $('bTitle').textContent = SL[B.slot]+' · '+whenLabel(keyOf(sel));
+  $('bTitle').textContent = B.draft ? (B.savedId?'Edit saved meal':'New saved meal') : SL[B.slot]+' · '+whenLabel(keyOf(sel));
   if (B.sel!=null && !m.items[B.sel]) B.sel=null;
   $('bItems').innerHTML = B.sel!=null ? editorHTML(m, B.sel) : m.items.length ? chipsHTML(m) : `<p class="b-empty">Tap foods below to add them. Tap a bowl, bread or egg first to put things on it.</p>`;
   const cv=$('bPlate'); lastBoxes=mealCanvas(m, {sel:B.sel}, cv).boxes; const k=Math.max(1, Math.min(3, Math.floor(Math.min(156/cv.width, 117/cv.height)))); cv.style.width=`calc(${cv.width} * var(--t${k}))`; cv.style.height=`calc(${cv.height} * var(--t${k}))`;
   if (B.hop>=0){ cv.classList.remove('bump'); void cv.offsetWidth; cv.classList.add('bump'); }
   /* Done sits where the thumb is; saving to Saved is a quieter, deliberate action up top. */
-  $('bSave').innerHTML = !m.items.length ? '' : B.saved===JSON.stringify(m.items)
+  $('bSave').innerHTML = B.draft ? `<button class="chip soft" data-act="close">Cancel</button>` : !m.items.length ? '' : B.saved===JSON.stringify(m.items)
     ? `<button class="chip soft" disabled>${mark('check')}Saved</button>`
     : `<button class="chip soft" data-act="savemeal" title="Keep this meal under Saved to reuse it">${mark('star')}Save meal</button>`;
-  $('bFoot').innerHTML = `<span>${fmt(n.kcal)} cal · ${fmt(n.p)}g P · ${fmt(n.c)}g C · ${fmt(n.f)}g F</span><button class="chip go b-done" data-act="close">Done</button>`;
+  $('bFoot').innerHTML = `<span>${fmt(n.kcal)} cal · ${fmt(n.p)}g P · ${fmt(n.c)}g C · ${fmt(n.f)}g F</span>${B.draft?`<button class="chip go b-done" data-act="savedraft">Save meal</button>`:`<button class="chip go b-done" data-act="close">Done</button>`}`;
   B.hop=-1;
 }
 function renderCats(){ $('bCats').innerHTML = BCATS.map(([k,l])=>`<button class="cat ${B.cat===k&&!B.q?'on':''}" data-act="cat" data-c="${k}">${l}</button>`).join(''); const on=$('bCats').querySelector('.on'); if(on) on.scrollIntoView({block:'nearest',inline:'center'}); }
-const tile = f => `<button class="tile" data-act="add" data-id="${esc(f.id)}">${ico(f.id)}${esc(f.name)}<small>${esc(f.serv)}</small></button>`;
+const tile = f => { const w=wtShort(f); return `<button class="tile" data-act="add" data-id="${esc(f.id)}">${ico(f.id)}${esc(f.name)}<small>${esc(f.serv)}${w?` · ${esc(w)}`:''}</small></button>`; };
 function renderGrid(){
   const g=$('bGrid'); let list;
   if (B.q){ const q=B.q; list=[...mineFoods(), ...FOODS].filter(f=>f.id!=='mystery' && f.name.toLowerCase().includes(q)).sort((a,b)=>a.name.toLowerCase().indexOf(q)-b.name.toLowerCase().indexOf(q));
@@ -582,7 +675,7 @@ function renderGrid(){
 }
 /* The op that adds a food, and where the item ended up (a new item, or servings added to one already there). */
 function addOp(slot, n, host){
-  const f=F[n.id], op={t:'add', slot, id:n.id, q:n.q, tf:n.tf||null, k:Rules.newK(day(sel)[slot])};
+  const f=F[n.id], op={t:'add', slot, id:n.id, q:n.q, tf:n.tf||null, k:Rules.newK(curMeal())};
   if (n.label) op.label=n.label; if (host!=null) op.into=host; if (f&&f.custom) op.cf=Rules.cfOf(f);
   return op;
 }
@@ -592,15 +685,15 @@ function locate(m, op){
 }
 function addToBuilder(list){
   const m=curMeal(), s=B.sel!=null?m.items[B.sel]:null, host=s&&canHold(s)?s.k:null;
-  const ops=list.map(n=>addOp(B.slot,n,host)), d=act(sel, ...ops); if (!d) return;
-  const last=locate(d[B.slot], ops[ops.length-1]);
-  if (host!=null && !isDrink(d[B.slot].items[last])) B.hop=last; else { B.sel=last; B.hop=last; }
+  const ops=list.map(n=>addOp(B.slot,n,host)), nm=bAct(...ops); if (!nm) return;
+  const last=locate(nm, ops[ops.length-1]);
+  if (host!=null && !isDrink(nm.items[last])) B.hop=last; else { B.sel=last; B.hop=last; }
   renderBuilder(); renderHud();
 }
 /* The op that puts a meal's items into another meal (a saved meal, a friend's meal, another day): they are added as the foods are now. */
-function mergeOp(slot, src, replace){
+function mergeOp(slot, src, replace, into=day(sel)[slot]){
   const items=src.items.map(({k,id,q,tf,label,in:host,cf,nv})=>({k,id,q,tf:tf||null,label,in:host,cf,nv}));
-  return {t:'merge', slot, items, ks:items.map(()=>Rules.newK(day(sel)[slot])), replace:!!replace};
+  return {t:'merge', slot, items, ks:items.map(()=>Rules.newK(into)), replace:!!replace};
 }
 
 /* Share: a picture to text, made from the same sprites */
@@ -707,17 +800,21 @@ document.addEventListener('click', async e=>{
     case 'eat': { if (sel>0){ toast('coffee','That one is still in the future.'); break; } act(sel,{t:'eaten', slot:ds.slot, v:!day(sel)[ds.slot].eaten}); render(); break; }
     case 'close': closeSheet(); break;
     case 'add': addToBuilder([{id:ds.id,q:1}]); break;
-    case 'addsaved': { if (act(sel, mergeOp(B.slot, SAVED[+ds.i].m))){ B.sel=null; renderBuilder(); renderHud(); } break; }
+    case 'addsaved': { if (bAct(mergeOp(B.slot, SAVED[+ds.i].m, false, curMeal()))){ B.sel=null; renderBuilder(); renderHud(); } break; }
     case 'mystery': addToBuilder([{id:'mystery',q:1,label:B.q.replace(/^./,c=>c.toUpperCase()).slice(0,40)}]); $('bSearch').value=''; B.q=''; renderGrid(); break;
     case 'cat': B.cat=ds.c; B.q=''; $('bSearch').value=''; renderCats(); renderGrid(); break;
     case 'pick': B.sel = B.sel===+ds.i ? null : +ds.i; renderBuilder(); break;
     case 'desel': B.sel=null; renderBuilder(); break;
-    case 'qty': { const it=curMeal().items[B.sel]; act(sel,{t:'qty', slot:B.slot, k:it.k, q:Math.max(.5, it.q+(+ds.d))}); renderBuilder(); renderHud(); break; }
-    case 'tf': { const it=curMeal().items[B.sel]; act(sel,{t:'tf', slot:B.slot, k:it.k, tf:ds.t||null}); renderBuilder(); renderHud(); break; }
-    case 'puton': { const it=curMeal().items[B.sel]; act(sel,{t:'puton', slot:B.slot, k:it.k, into:ds.k===''?null:+ds.k}); renderBuilder(); break; }
-    case 'rm': { const it=curMeal().items[B.sel]; act(sel,{t:'rm', slot:B.slot, k:it.k}); B.sel=null; renderBuilder(); renderHud(); break; }
-    case 'savemeal': { const m=curMeal(); const nm=m.items.filter(i=>!isDrink(i)&&!hostOf(m,i)).slice(0,2).map(it=>foodOfItem(it).name).join(' & ')||'My meal';
-      const copy={items:m.items.map(i=>({...i}))}; const r=await api('/saved',{method:'POST',body:{name:nm,m:copy}}); SAVED.unshift({id:r.id,name:nm,m:copy}); B.saved=JSON.stringify(m.items); renderBuilder(); toast('star','Saved. Find it under Saved next time.'); break; }
+    case 'qty': { const it=curMeal().items[B.sel]; bAct({t:'qty', slot:B.slot, k:it.k, q:Math.max(.5, it.q+(+ds.d))}); renderBuilder(); renderHud(); break; }
+    case 'tf': { const it=curMeal().items[B.sel]; bAct({t:'tf', slot:B.slot, k:it.k, tf:ds.t||null}); renderBuilder(); renderHud(); break; }
+    case 'puton': { const it=curMeal().items[B.sel]; bAct({t:'puton', slot:B.slot, k:it.k, into:ds.k===''?null:+ds.k}); renderBuilder(); break; }
+    case 'rm': { const it=curMeal().items[B.sel]; bAct({t:'rm', slot:B.slot, k:it.k}); B.sel=null; renderBuilder(); renderHud(); break; }
+    case 'savemeal': savedNameSheet(); break;
+    case 'savedraft': if (!curMeal().items.length){ toast('mystery','Add a food first.'); break; } savedNameSheet(); break;
+    case 'dosavemeal': await saveNamedMeal(); break;
+    case 'nameback': openBuilder(B.slot,true); break;
+    case 'newsaved': openSavedBuilder(null); break;
+    case 'editsaved': openSavedBuilder(+ds.i); break;
     case 'delsaved': { const s=SAVED[+ds.i], at=+ds.i;
       deferDelete({msg:`Deleted “${s.name}”.`, hide:()=>SAVED.splice(at,1), restore:()=>SAVED.splice(at,0,s), commit:()=>api('/saved/'+s.id,{method:'DELETE',body:{},keepalive:true})}); break; }
     case 'undo': if (UNDO) UNDO.undo(); break;
@@ -731,6 +828,9 @@ document.addEventListener('click', async e=>{
     case 'copymcp': { try { await navigator.clipboard.writeText(location.origin+'/mcp'); toast('star','Copied. Paste it into your AI app’s connectors.'); } catch(e){ toast('mystery','Couldn’t copy. Select the address and copy it instead.'); } break; }
     case 'delapp': { const app=APPS.find(a=>a.id===ds.id); if (!confirm(`Disconnect ${app?app.name:'this app'}? It will stop working until you connect it again.`)) break; await api('/apps/'+ds.id,{method:'DELETE',body:{}}); APPS=APPS.filter(a=>a.id!==ds.id); toast('star','Disconnected. That app can’t use your account anymore.'); render(); break; }
     case 'vis': saveMe({state:{...ME.state,vis:ds.v}}); render(); break;
+    case 'rate': saveMe({state:{...ME.state,rate:+ds.v}}); render(); break;
+    case 'calc': calcSheet(); break;
+    case 'usecalc': { const r=Rules.planGoals(ME.state); if (!r.kcal) break; saveMe({goals:{...ME.goals, kcal:r.kcal, p:r.p, c:r.c, f:r.f}}); closeSheet(); toast('star',`Goals set: ${fmt(r.kcal)} calories, ${r.p}g protein, ${r.c}g carbs, ${r.f}g fat.`); break; }
     case 'actlvl': saveMe({state:{...ME.state,act:ds.v}}); render(); break;
     case 'sex': saveMe({state:{...ME.state,sex:ds.v}}); render(); break;
     case 'body': { const [lo,hi,def]=ds.k==='height'?[48,90,67]:[13,100,35], cur=ME.state[ds.k];
@@ -743,7 +843,7 @@ document.addEventListener('click', async e=>{
       if (ds.sheet) friendSheet(ds.who); else render(); toast('cherries', on?(r.pending?`Asked to follow @${ds.who}. They’ll see your request.`:`Following @${ds.who}.`):`Stopped following @${ds.who}.`); break; }
     case 'goal': { const cur=ME.goals[ds.k]??GOALS0(ME.goals)[ds.k], before={bed:ME.goals.bed, wake:ME.goals.wake, move:ME.goals.move};
       if (ds.k==='bed'||ds.k==='wake') ME.goals[ds.k]=((cur+(+ds.d))%1440+1440)%1440;   // times wrap around midnight
-      else { const [lo,hi]={kcal:[1200,6000], p:[40,400], move:[5,300]}[ds.k]; ME.goals[ds.k]=Math.max(lo, Math.min(hi, cur+(+ds.d))); }
+      else { const [lo,hi]={kcal:[1200,6000], p:[40,400], c:[20,900], f:[10,400], move:[5,300]}[ds.k], base=ds.k==='c'?Rules.carbGoal(ME.goals):ds.k==='f'?Rules.fatGoal(ME.goals):cur; ME.goals[ds.k]=Math.max(lo, Math.min(hi, base+(+ds.d))); }
       if (ds.k==='bed'||ds.k==='wake'||ds.k==='move'){ ME.goals.sleep=GOALS0(ME.goals).sleep;
         if (ME.goals.bed!==before.bed||ME.goals.wake!==before.wake||ME.goals.move!==before.move) recordGoalChange(ME.goals,before,keyOf(0)); }
       saveMe({goals:ME.goals}); render(); break; }
@@ -753,19 +853,19 @@ document.addEventListener('click', async e=>{
     case 'sleepclear': track(d=>{ delete d.sleep; }); break;
     case 'walk': track(d=>moveSet(d,'walk',(d.move&&d.move.walk)===+ds.v?0:+ds.v)); break;
     case 'walkstep': track(d=>moveSet(d,'walk',Math.max(0,Math.min(600,((d.move&&d.move.walk)||0)+(+ds.d))))); break;
+    case 'exstep': track(d=>exSet(d, ds.k, Math.max(0,Math.min(600,exMin(d,ds.k)+(+ds.d))))); break;
+    case 'exadd': exMore=false; track(d=>exSet(d, ds.k, exMin(d,ds.k)||15)); break;
+    case 'exmore': exMore=true; render(); break;
     case 'otherstep': track(d=>moveSet(d,'other',Math.max(0,Math.min(600,((d.move&&d.move.other)||0)+(+ds.d))))); break;
     case 'lift': track(d=>moveSet(d,'lift',!(d.move&&d.move.lift))); break;
     case 'avatar': avatarSheet(); break;
     case 'setav': saveMe({avatar:ds.id}); document.querySelectorAll('.av-grid button').forEach(b=>b.classList.toggle('on',b===el)); renderHud(); renderTabs(); if (tab==='me') $('view').innerHTML=vMe(); toast(ds.id, `You’re ${F[ds.id].name.toLowerCase()} now.`); break;
     case 'rename': renameSheet(); break;
-    case 'renamesaved': renameSavedSheet(+ds.i); break;
-    case 'savesavedname': { const i=+ds.i, x=SAVED[i], v=$('savedNameInput').value.trim().slice(0,60); if (!v){ $('savedNameInput').focus(); break; }
-      if (v!==x.name){ const r=await api('/saved/'+x.id,{method:'PATCH',body:{name:v}}); x.name=r.name; toast('star',`Renamed to ${r.name}.`); } closeSheet(); break; }
     case 'newfood': openFoodEditor({name:(ds.name||'').replace(/^./,c=>c.toUpperCase()), g:'treat', serv:'1 serving', kcal:'', p:'', c:'', f:'', icon:'dish:oO'}, B?'builder':'me'); break;
     case 'editfood': { const d=MINE.find(x=>x.id===+ds.id); openFoodEditor({...d}, 'me'); break; }
     case 'delfood': { const d=MINE.find(x=>x.id===+ds.id), at=MINE.indexOf(d);
       deferDelete({msg:`Deleted ${d.name}. Days that used it keep their numbers.`, hide:()=>{ MINE=MINE.filter(x=>x!==d); }, restore:()=>{ MINE.splice(at,0,d); }, commit:()=>api('/foods/'+d.id,{method:'DELETE',body:{},keepalive:true})}); break; }
-    case 'fg': EDIT.g=ds.g; readEditor(); renderFoodEditor(); break;
+    case 'fg': readEditor(); EDIT.g=ds.g; renderFoodEditor(); break;
     case 'pickicon': readEditor(); openIconPicker(); break;
     case 'iconcolor': ICONCOLOR=ds.c; renderIconPicker(); break;
     case 'seticon': EDIT.icon=ds.spec; renderFoodEditor(); break;
@@ -778,8 +878,8 @@ document.addEventListener('click', async e=>{
     case 'keepitem': await saveToMine(curMeal().items[B.sel]); break;
     case 'takefood': { const p=FEED.items[+ds.p], it=p.m.items[+ds.k]; addMealToDay(p.slot, {items:[{...it, in:undefined, k:1}]}, p.avatar); mealFoodsSheet(+ds.p); break; }
     case 'keepfood': { const p=FEED.items[+ds.p]; await saveToMine(p.m.items[+ds.k]); mealFoodsSheet(+ds.p); break; }
-    case 'savenut': { const it=curMeal().items[B.sel], v=readNut(); if (v) act(sel,{t:'nv', slot:B.slot, k:it.k, v}); openBuilder(B.slot,true); renderHud(); break; }
-    case 'resetnut': { act(sel,{t:'nv', slot:B.slot, k:curMeal().items[B.sel].k, v:null}); openBuilder(B.slot,true); renderHud(); break; }
+    case 'savenut': { const it=curMeal().items[B.sel], v=readNut(); if (v) bAct({t:'nv', slot:B.slot, k:it.k, v}); openBuilder(B.slot,true); renderHud(); break; }
+    case 'resetnut': { bAct({t:'nv', slot:B.slot, k:curMeal().items[B.sel].k, v:null}); openBuilder(B.slot,true); renderHud(); break; }
     case 'nutback': openBuilder(B.slot,true); break;
     case 'savename': { const v=$('nameInput').value.trim(); if (v){ saveMe({name:v.slice(0,40)}); } closeSheet(); break; }
     case 'approve': { const v=ds.v==='true'; saveMe({state:{...ME.state, approve:v}}); render(); break; }
@@ -816,17 +916,24 @@ function renderFoodEditor(){
     <div class="row" style="justify-content:flex-start"><button class="ava" data-act="pickicon" aria-label="Pick an icon" style="width:64px;height:64px">${iconImg(e.icon)}</button><button class="chip" data-act="pickicon">Pick icon</button></div>
     <label class="field">Name<input id="eName" maxlength="40" value="${esc(e.name||'')}" placeholder="e.g. Grandma’s lasagna"></label>
     <div class="field">Food group<div class="tfs">${GROUP_LABELS.map(([g,l])=>`<button class="tf ${e.g===g?'on':''}" data-act="fg" data-g="${g}">${l}</button>`).join('')}</div></div>
-    <label class="field">Serving<input id="eServ" maxlength="30" value="${esc(e.serv||'')}" placeholder="1 serving"></label>
+    <div class="share-btns"><label class="field">Serving<input id="eServ" maxlength="30" value="${esc(e.serv||'')}" placeholder="1 serving"></label>${numField('eGw',e.g==='drink'?'Serving (ml)':'Serving weight (g)',e.gw)}</div>
     <div class="share-btns">${numField('eKcal','Calories',e.kcal)}${numField('eP','Protein (g)',e.p)}${numField('eC','Carbs (g)',e.c)}${numField('eF','Fat (g)',e.f)}</div>
+    ${gsFields('e', e.gs||Rules.GS_FOR[e.g]||{})}
     ${e.id?`<label class="check"><input type="checkbox" id="ePast"${e.past?' checked':''}> Also change past days that have this food<small>Normally days you already logged keep the numbers they had. Use this to fix a mistake.</small></label>`:''}
     <div class="auth-err" id="eErr" role="alert"></div>
     <button class="big-btn" data-act="savefood">${e.id?'Save food':EDIT_FROM==='builder'?'Save and add':'Save food'}</button></div>`, true);
 }
-function readEditor(){ if (!$('eName')) return; if ($('ePast')) EDIT.past=$('ePast').checked; Object.assign(EDIT,{name:$('eName').value.trim(), serv:$('eServ').value.trim(), kcal:$('eKcal').value, p:$('eP').value, c:$('eC').value, f:$('eF').value}); }
+function readEditor(){ if (!$('eName')) return; if ($('ePast')) EDIT.past=$('ePast').checked; Object.assign(EDIT,{name:$('eName').value.trim(), serv:$('eServ').value.trim(), gw:$('eGw').value, kcal:$('eKcal').value, p:$('eP').value, c:$('eC').value, f:$('eF').value});
+  const gs=readGs('e'); EDIT.gs = JSON.stringify(gs)===JSON.stringify(Rules.GS_FOR[EDIT.g]||{}) ? null : gs; }
+/* Food group servings for one serving of a food (fruit, veg, grain, protein, dairy), as number fields. */
+const GS_L=[['fruit','Fruit'],['veg','Veg'],['grain','Grain'],['protein','Protein'],['dairy','Dairy']];
+const gsFields=(pre, gs)=>`<div class="field">Food groups in one serving<div class="gs-grid">${GS_L.map(([k,l])=>`<label>${l}<input id="${pre}Gs_${k}" type="number" inputmode="decimal" min="0" max="10" step="0.25" value="${gs[k]||''}" placeholder="0"></label>`).join('')}</div><small class="sub">Servings toward the food group dots, like 2 grain for a big sandwich roll.</small></div>`;
+const readGs=pre=>{ const o={}; GS_L.forEach(([k])=>{ const el=$(pre+'Gs_'+k), n=el?parseFloat(el.value):0; if (n>0) o[k]=Math.min(10,Math.round(n*4)/4); }); return o; };
 async function saveFoodEditor(){
   readEditor(); const e=EDIT;
   if (!e.name){ $('eErr').textContent='Give the food a name.'; return; }
   const body={name:e.name, g:e.g, serv:e.serv||'1 serving', kcal:+e.kcal||0, p:+e.p||0, c:+e.c||0, f:+e.f||0, icon:e.icon};
+  if (+e.gw>0) body.gw=+e.gw; if (e.gs) body.gs=e.gs;
   if (e.id && e.past) body.updatePast=true;
   const r = e.id ? await api('/foods/'+e.id,{method:'PUT',body}) : await api('/foods',{method:'POST',body});
   const d=r.food; MINE=[d, ...MINE.filter(x=>x.id!==d.id)]; const id=registerMine(d);
@@ -845,13 +952,15 @@ function renderIconPicker(){
     <div class="sec-h"><h2>Foods</h2></div><div class="av-grid">${LIB_FOOD_ICONS.map(cell).join('')}</div></div>`, true);
 }
 function openNutritionEditor(){
-  const it=curMeal().items[B.sel], f=foodOfItem(it), v=it.nv||f;
+  const it=curMeal().items[B.sel], f=foodOfItem(it), v=viewOfItem(it);
   openSheet(`<div class="s-head"><h2>${esc(itemName(it))}</h2><button class="chip soft" data-act="nutback">Back</button></div><div class="s-body">
-    <p class="sub" style="margin:0">Per ${esc(f.serv)}. This changes it for this meal only.${f.custom?' To change it everywhere, edit the food under My foods.':''}</p>
+    <p class="sub" style="margin:0">Per ${esc(v.serv||f.serv)}. This changes it for this meal only.${f.custom?' To change it everywhere, edit the food under My foods.':''}</p>
     <div class="share-btns">${numField('nKcal','Calories',Math.round(v.kcal))}${numField('nP','Protein (g)',v.p)}${numField('nC','Carbs (g)',v.c)}${numField('nF','Fat (g)',v.f)}</div>
+    ${numField('nGw', f.form==='drink'?'Serving (ml)':'Serving weight (g)', v.gw||'')}
+    ${gsFields('n', v.gs||{})}
     <button class="big-btn" data-act="savenut">Save</button>${it.nv?`<button class="linkbtn" data-act="resetnut">Use the standard values</button>`:''}</div>`);
 }
-function readNut(){ const g=id=>Math.max(0,Math.min(5000,+$(id).value||0)); return {kcal:g('nKcal'), p:g('nP'), c:g('nC'), f:g('nF')}; }
+function readNut(){ const g=id=>Math.max(0,Math.min(5000,+$(id).value||0)); const o={kcal:g('nKcal'), p:g('nP'), c:g('nC'), f:g('nF'), gs:readGs('n')}; if (g('nGw')>0) o.gw=g('nGw'); return o; }
 
 /* A friend's meal: take any one food, or keep it in My foods with its nutrition and icon. */
 function perServing(it){ const n=nut([{...it, q:1}]); return {kcal:Math.round(n.kcal), p:Math.round(n.p*10)/10, c:Math.round(n.c*10)/10, f:Math.round(n.f*10)/10}; }
@@ -859,13 +968,14 @@ function iconOfItem(it){ const f=foodOfItem(it); if (f.form==='bowl') return 'mo
 async function saveToMine(it){
   const f=foodOfItem(it), name=itemName(it).slice(0,40);
   if (MINE.some(d=>d.name.toLowerCase()===name.toLowerCase())) { toast('star', `${name} is already in My foods.`); return; }
-  const r=await api('/foods',{method:'POST',body:{name, g:f.g, serv:f.serv, ...perServing(it), icon:iconOfItem(it)}});
+  const v=viewOfItem(it), extra={}; if (v.gw) extra.gw=v.gw; if (v.gs && Object.keys(v.gs).length) extra.gs=v.gs;
+  const r=await api('/foods',{method:'POST',body:{name, g:f.g, serv:v.serv||f.serv, ...perServing(it), ...extra, icon:iconOfItem(it)}});
   MINE=[r.food, ...MINE]; registerMine(r.food); toast('star', `Saved ${name} to My foods.`);
 }
 function mealFoodsSheet(idx){
   const p=FEED.items[idx], m=p.m;
   const row=(it,i,host)=>{ const n=perServing(it); const kept=MINE.some(d=>d.name.toLowerCase()===itemName(it).toLowerCase());
-    return `<div class="saved"><span class="plbox" style="width:36px">${icoOf(it)}</span><div><b>${esc(itemName(it))}</b><small>${host?`on ${esc(itemName(host).toLowerCase())} · `:''}${fmt(n.kcal)} cal · ${n.p}g P · ${n.c}g C · ${n.f}g F per ${esc(F[it.id].serv)}</small></div>
+    return `<div class="saved"><span class="plbox" style="width:36px">${icoOf(it)}</span><div><b>${esc(itemName(it))}</b><small>${host?`on ${esc(itemName(host).toLowerCase())} · `:''}${fmt(n.kcal)} cal · ${n.p}g P · ${n.c}g C · ${n.f}g F per ${esc(viewOfItem(it).serv)}${Rules.weightText(viewOfItem(it))?` (${esc(wtShort(viewOfItem(it)))})`:''}</small></div>
       <button class="chip soft" data-act="takefood" data-p="${idx}" data-k="${i}">Add</button><button class="chip ${kept?'soft':''}" data-act="keepfood" data-p="${idx}" data-k="${i}" ${kept?'disabled':''}>${kept?'Saved':'Save'}</button></div>`; };
   let rows=''; m.items.forEach((it,i)=>{ if (hostOf(m,it)) return; rows+=row(it,i); kidsOf(m,it).forEach(o=>{ rows+=row(o.it,o.i,it); }); });
   openSheet(`<div class="s-head"><h2>${esc(p.name)}’s ${SL[p.slot].toLowerCase()}</h2><button class="chip soft" data-act="close">Close</button></div><div class="s-body">
@@ -874,12 +984,6 @@ function mealFoodsSheet(idx){
     <div class="rowcard">${rows}</div></div>`, true);
 }
 
-function renameSavedSheet(i){
-  const x=SAVED[i];
-  openSheet(`<div class="s-head"><h2>Rename meal</h2><button class="chip soft" data-act="close">Cancel</button></div><div class="s-body">
-    <label class="field">Name<input id="savedNameInput" maxlength="60" value="${esc(x.name)}"></label><button class="big-btn" data-act="savesavedname" data-i="${i}">Save</button></div>`);
-  setTimeout(()=>{ const n=$('savedNameInput'); n.focus(); n.select(); n.addEventListener('keydown', e=>{ if (e.key==='Enter'){ e.preventDefault(); document.querySelector('[data-act="savesavedname"]').click(); } }); },50);
-}
 function renameSheet(){
   openSheet(`<div class="s-head"><h2>Your name</h2><button class="chip soft" data-act="close">Cancel</button></div><div class="s-body">
     <label class="field">Name<input id="nameInput" maxlength="40" value="${esc(ME.name)}"></label><button class="big-btn" data-act="savename">Save</button></div>`);

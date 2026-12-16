@@ -173,13 +173,18 @@ export function goalsAt(g, date) {
   for (const x of (g && g.hist) || []) { if (x.from <= date) e = x; else break; }
   return normGoals(e ? { ...g, bed: e.bed, wake: e.wake, move: e.move } : g);
 }
+export const carbGoal = (g) => g.c || Math.round((g.kcal || DEFAULT_GOALS.kcal) * 0.5 / 4);
+export const fatGoal = (g) => g.f || Math.round((g.kcal || DEFAULT_GOALS.kcal) * 0.3 / 9);
 /* Applies goal changes in place, ignoring anything out of range. `from` is the local date the change is made, for the history. */
 export function applyGoals(goals, g, from) {
   if (!g || typeof g !== 'object') return goals;
   const before = { bed: goals.bed ?? DEFAULT_GOALS.bed, wake: goals.wake ?? DEFAULT_GOALS.wake, move: goals.move ?? DEFAULT_GOALS.move };
-  const k = Number(g.kcal), p = Number(g.p), bed = Number(g.bed), wake = Number(g.wake), m = Number(g.move);
+  const k = Number(g.kcal), p = Number(g.p), bed = Number(g.bed), wake = Number(g.wake), m = Number(g.move), c = Number(g.c), f = Number(g.f);
   if (k >= 1000 && k <= 6000) goals.kcal = Math.round(k);
   if (p >= 20 && p <= 400) goals.p = Math.round(p);
+  // Carbs and fat goals are optional: without them the app uses half and a third of the calories. null clears them.
+  if (g.c === null) delete goals.c; else if (c >= 20 && c <= 900) goals.c = Math.round(c);
+  if (g.f === null) delete goals.f; else if (f >= 10 && f <= 400) goals.f = Math.round(f);
   if (g.bed != null && bed >= 0 && bed < 1440) goals.bed = Math.round(bed / 5) * 5 % 1440;
   if (g.wake != null && wake >= 0 && wake < 1440) goals.wake = Math.round(wake / 5) * 5 % 1440;
   if (m >= 5 && m <= 300) goals.move = Math.round(m / 5) * 5;
@@ -193,7 +198,31 @@ export function applyGoals(goals, g, from) {
 
 /* ---------- Sleep and exercise ----------
    A day can carry  sleep: {h, bed, wake}  (hours slept the night before; bed and wake are minutes after midnight, h follows from them;
-   entries made by hours alone have no bed or wake)  and  move: {walk, other, what, lift}. */
+   entries made by hours alone have no bed or wake)  and  move: {walk, other, what, lift, ex}: walking minutes, other minutes with an
+   optional name, a strength workout done, and ex, minutes of other kinds of exercise by kind ({run: 20, bike: 30}). */
+/* Kinds of exercise: [id, label, MET]. walk and other sit at the top of move (older days have them); the rest go in move.ex.
+   MET is how many times resting energy the activity burns (Compendium of Physical Activities, middling effort). */
+export const EXERCISES = [['walk', 'Walk', 3.5], ['run', 'Run', 9], ['bike', 'Bike', 7], ['swim', 'Swim', 7], ['hike', 'Hike', 6], ['weights', 'Weights', 5],
+  ['yoga', 'Yoga', 3], ['dance', 'Dance', 5], ['sports', 'Sports', 7], ['cardio', 'Cardio machine', 7], ['chores', 'Yard or housework', 3.5], ['other', 'Other', 4]];
+export const EX_KEYS = EXERCISES.map((e) => e[0]).filter((k) => k !== 'walk' && k !== 'other');
+const MET = Object.fromEntries(EXERCISES.map((e) => [e[0], e[2]]));
+/* Minutes of each kind of exercise in a move entry, as [[kind, minutes], ...]. */
+export function exerciseList(mv) {
+  if (!mv) return [];
+  const o = [];
+  if (mv.walk) o.push(['walk', mv.walk]);
+  for (const k of EX_KEYS) if (mv.ex && mv.ex[k]) o.push([k, mv.ex[k]]);
+  if (mv.other) o.push(['other', mv.other]);
+  return o;
+}
+/* Calories exercise burns above resting (so they can come off what was eaten): (MET − 1) × kg × hours. A strength workout logged
+   without minutes counts as 30 minutes of weights. kg defaults to 70 when the person hasn't given their weight. */
+export function burnOf(mv, kg) {
+  if (!mv) return 0;
+  const w = kg > 0 ? kg : 70, list = exerciseList(mv);
+  if (mv.lift && !(mv.ex && mv.ex.weights)) list.push(['weights', 30]);
+  return Math.round(list.reduce((t, [k, min]) => t + (MET[k] - 1) * w * min / 60, 0));
+}
 const mins = (v) => { const n = Math.round(Number(v)); return n > 0 ? Math.min(n, 600) : 0; };
 export function cleanSleep(s) {
   if (!s || typeof s !== 'object') return null;
@@ -208,6 +237,7 @@ export function cleanMove(m) {
   if (mins(m.walk)) o.walk = mins(m.walk);
   if (mins(m.other)) { o.other = mins(m.other); const what = cleanText(m.what, 30); if (what) o.what = what; }
   if (m.lift) o.lift = true;
+  if (m.ex && typeof m.ex === 'object') { const ex = {}; for (const k of EX_KEYS) if (mins(m.ex[k])) ex[k] = mins(m.ex[k]); if (Object.keys(ex).length) o.ex = ex; }
   return Object.keys(o).length ? o : null;
 }
 
@@ -226,7 +256,7 @@ export const foodDone = (d) => planned(d) && mealsOf(d).every((m) => !m.items.le
 const afterNoon = (m) => (m - 720 + 1440) % 1440;
 const GRACE = 30;
 export const sleepDone = (d, g) => !!(d && d.sleep && d.sleep.h * 60 >= g.sleep * 60 - GRACE && (d.sleep.bed == null || afterNoon(d.sleep.bed) <= afterNoon(g.bed) + GRACE));
-export const activeMinutes = (d) => (d && d.move ? (d.move.walk || 0) + (d.move.other || 0) : 0);
+export const activeMinutes = (d) => (d && d.move ? exerciseList(d.move).reduce((t, [, m]) => t + m, 0) : 0);
 export const moveDone = (d, g) => !!(d && d.move && (d.move.lift || activeMinutes(d) >= g.move));
 export function doneFor(kind, d, g) {
   if (kind === 'food') return foodDone(d);
@@ -287,13 +317,33 @@ export const badgeList = (stats) => BADGES.map(([id, icon, name, desc, t, val]) 
    An item is {k, id, q, tf, label?, in?, fd?, cf?, nv?}: k is its number in the meal (unique, chosen by whoever adds it), `in` the k of a
    container it sits in (one level deep), fd the details of the food when it was added (so editing a food later doesn't change old days),
    cf the same for foods people made themselves, nv nutrition set by hand for this item. ctx.food(id) looks up a catalog food. */
-export const customFood = (id, d) => ({ id, name: d.name, g: d.g, serv: d.serv || '1 serving', kcal: +d.kcal || 0, p: +d.p || 0, f: +d.f || 0, c: +d.c || 0, gs: GS_FOR[d.g] || {}, tf: [], form: d.g === 'drink' ? 'drink' : 'piece', col: 'tT', spr: d.icon, icon: d.icon, custom: true });
-export const cfOf = (f) => ({ name: f.name, g: f.g, serv: f.serv, kcal: f.kcal, p: f.p, f: f.f, c: f.c, icon: f.icon || f.spr });
+/* Food groups a serving counts toward: {fruit: 1, grain: 2}. Own foods without them count one serving of their group. */
+export const GS_KEYS = ['fruit', 'veg', 'grain', 'protein', 'dairy'];
+export function cleanGs(gs) {
+  if (!gs || typeof gs !== 'object') return null;
+  const o = {};
+  for (const k of GS_KEYS) { const n = Number(gs[k]); if (n > 0 && n <= 10) o[k] = Math.round(n * 4) / 4; }
+  return o;
+}
+export const customFood = (id, d) => {
+  const f = { id, name: d.name, g: d.g, serv: d.serv || '1 serving', kcal: +d.kcal || 0, p: +d.p || 0, f: +d.f || 0, c: +d.c || 0, gs: (d.gs && cleanGs(d.gs)) || GS_FOR[d.g] || {}, tf: [], form: d.g === 'drink' ? 'drink' : 'piece', col: 'tT', spr: d.icon, icon: d.icon, custom: true };
+  if (+d.gw > 0) f.gw = +d.gw;
+  return f;
+};
+export const cfOf = (f) => { const o = { name: f.name, g: f.g, serv: f.serv, kcal: f.kcal, p: f.p, f: f.f, c: f.c, icon: f.icon || f.spr }; if (f.gs) o.gs = { ...f.gs }; if (f.gw) o.gw = f.gw; return o; };
+/* How much one serving weighs, as text: "28 g", or "240 ml" for drinks. Empty when unknown, or when the serving already says. */
+export function weightText(f, q = 1) {
+  if (!(f && f.gw > 0) || /\d\s*(g|ml)\b/i.test(f.serv || '')) return '';
+  const n = f.gw * q, drink = f.form === 'drink' || f.g === 'drink', oz = Math.round(n / (drink ? 29.57 : 28.35) * 10) / 10;
+  const r = n >= 100 ? Math.round(n / 5) * 5 : Math.round(n);
+  return `${r} ${drink ? 'ml' : 'g'}${oz >= 1 ? ` (${oz} ${drink ? 'fl oz' : 'oz'})` : ''}`;
+}
 /* The food an item is, as it stands in the catalog (for how it is drawn and what it can hold). */
 export const foodOf = (it, ctx) => (it.cf ? customFood(it.id, it.cf) : ctx.food(it.id) || { ...MYSTERY, id: it.id, name: 'Unknown food' });
 /* What a meal remembers about a catalog food when it is added. */
 export function snapshot(def, tf) {
   const fd = { name: def.name, serv: def.serv, kcal: def.kcal, p: def.p, f: def.f, c: def.c };
+  if (def.gw > 0) fd.gw = def.gw;
   if (def.gs && Object.keys(def.gs).length) fd.gs = { ...def.gs };
   const add = tf && TF[tf] && TF[tf].add;
   if (add) fd.add = { ...add };
@@ -444,9 +494,17 @@ export function applyOp(day, op, ctx) {
       const it = itemAt(m, op.k);
       if (!op.v) { delete it.nv; return; }
       const n = (x, max) => { x = Number(x); return Number.isFinite(x) && x >= 0 ? Math.min(Math.round(x * 10) / 10, max) : 0; };
-      it.nv = { kcal: n(op.v.kcal, 5000), p: n(op.v.p, 500), c: n(op.v.c, 1000), f: n(op.v.f, 500) }; return;
+      it.nv = cleanNv(op.v); return;
     }
   }
+}
+/* Nutrition set by hand for one item: per serving, with optional food groups (gs) and weight (gw). */
+export function cleanNv(v) {
+  const n = (x, max) => { x = Number(x); return Number.isFinite(x) && x >= 0 ? Math.min(Math.round(x * 10) / 10, max) : 0; };
+  const o = { kcal: n(v.kcal, 5000), p: n(v.p, 500), c: n(v.c, 1000), f: n(v.f, 500) };
+  const gs = cleanGs(v.gs); if (gs) o.gs = gs;
+  if (n(v.gw, 5000) > 0) o.gw = n(v.gw, 5000);
+  return o;
 }
 const itemAtOrNull = (m, k) => m.items.find((x) => x.k === k) || null;
 
@@ -468,4 +526,30 @@ export function backfill(day, ctx) {
     }
   }
   return changed;
+}
+
+/* ---------- Goal calculator ----------
+   From the About you details: calories to maintain (Mifflin-St Jeor times activity), a daily target that loses or gains `rate` pounds a
+   week (3500 kcal a pound), and protein, carbs and fat for it. Logged exercise comes off what you eat on top of this, so the activity
+   level should leave workouts out. Adults only. Returns {missing: [...]} or {error} when it can't give numbers. */
+export const ACTIVITY = { low: ['Low', 1.2], some: ['Some', 1.375], lots: ['Lots', 1.55] };
+export function planGoals(s) {
+  const missing = [['height', 'height'], ['age', 'age'], ['sex', 'sex'], ['weight', 'weight']].filter(([k]) => !s[k]).map(([, l]) => l);
+  if (missing.length) return { missing };
+  if (s.age < 18) return { error: 'The calculator is made for adults. Growing bodies need more, so ask a doctor what fits you.' };
+  const kg = s.weight / 2.20462, cm = s.height * 2.54, m = cm / 100;
+  const bmr = 10 * kg + 6.25 * cm - 5 * s.age + (s.sex === 'm' ? 5 : -161), maint = Math.round(bmr * (ACTIVITY[s.act || 'low'] || ACTIVITY.low)[1]);
+  const lowLb = Math.ceil(18.5 * m * m * 2.20462), goalW = s.goalWeight || s.weight, notes = [];
+  let rate = s.goalWeight && s.goalWeight !== s.weight ? Math.abs(Number(s.rate) || 1) : 0;
+  const losing = goalW < s.weight;
+  if (losing && goalW < lowLb) return { error: `${goalW} lb is under a healthy weight for your height (about ${lowLb} lb and up). Pick a goal at or above that.`, maint, lowLb };
+  if (losing && rate > s.weight * 0.01) { rate = Math.floor(s.weight * 0.01 * 4) / 4; notes.push(`Losing more than 1% of your weight a week is hard to keep up, so this uses ${rate} lb a week.`); }
+  if (!losing && rate > 0.5) { rate = 0.5; notes.push('Gaining is slowed to half a pound a week, so most of it is muscle, not fat.'); }
+  const floor = s.sex === 'm' ? 1500 : 1200;
+  let kcal = Math.round((maint + (losing ? -1 : 1) * rate * 500) / 10) * 10;
+  if (kcal < floor) { kcal = floor; rate = Math.max(0, Math.round((maint - floor) / 500 * 10) / 10); notes.push(`It won’t go below ${floor.toLocaleString('en-US')} calories a day, so you’d lose about ${rate} lb a week.`); }
+  const p = Math.max(50, Math.min(250, Math.round(Math.max(goalW, lowLb) * 0.8 / 5) * 5));
+  const f = Math.round(kcal * 0.3 / 9), c = Math.max(50, Math.round((kcal - p * 4 - f * 9) / 4));
+  const weeks = rate > 0 ? Math.ceil(Math.abs(s.weight - goalW) / rate) : 0;
+  return { maint, kcal, p, c, f, rate, weeks, lowLb, losing, notes };
 }

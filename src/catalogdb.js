@@ -107,6 +107,8 @@ export function buildFood(id, body, existing, SPR) {
     f.gs = {};
     for (const [k, v] of Object.entries(b.gs)) { if (!GS_KEYS.includes(k)) bad(`food_groups keys are ${GS_KEYS.join(', ')}.`); f.gs[k] = num(v, 10, `food_groups.${k}`); }
   }
+  if (b.weight_grams !== undefined) b.gw = b.weight_grams;
+  if (b.gw !== undefined) { if (!b.gw) delete f.gw; else f.gw = num(b.gw, 5000, 'weight_grams'); }
   if (b.form !== undefined) f.form = b.form;
   if (!FORMS.includes(f.form)) bad(`form is one of ${FORMS.join(', ')}.`);
   if (b.tf !== undefined) {

@@ -68,6 +68,9 @@ async function updateMe(req, env, me) {
     if (Number.isInteger(s.age) && s.age >= 13 && s.age <= 100) state.age = s.age;
     if (['m', 'f'].includes(s.sex)) state.sex = s.sex;
     if (['low', 'some', 'lots'].includes(s.act)) state.act = s.act;
+    // For the goal calculator: weight and goal weight in pounds, and pounds a week to lose or gain. null clears one.
+    for (const k of ['weight', 'goalWeight']) { if (s[k] === null) delete state[k]; else if (Number.isFinite(s[k]) && s[k] >= 60 && s[k] <= 1000) state[k] = Math.round(s[k] * 10) / 10; }
+    if (Number.isFinite(s.rate) && s.rate >= 0.25 && s.rate <= 2) state.rate = Math.round(s.rate * 4) / 4;
   }
   await env.DB.prepare('UPDATE users SET name = ?, avatar = ?, goals = ?, state = ? WHERE id = ?')
     .bind(name, avatar, JSON.stringify(goals), JSON.stringify(state), me.id).run();
@@ -140,6 +143,21 @@ async function addSaved(req, env, me) {
   const res = await env.DB.prepare('INSERT INTO saved (user_id, name, data, created_at) VALUES (?, ?, ?, ?)')
     .bind(me.id, name, JSON.stringify({ items: meal.items }), now()).run();
   return json({ id: res.meta.last_row_id }, 201);
+}
+
+/* Rename a saved meal, change what's in it, or both. */
+async function editSaved(req, env, me, id) {
+  const body = await readJSON(req, 24 * 1024);
+  const row = await env.DB.prepare('SELECT name, data FROM saved WHERE id = ? AND user_id = ?').bind(id, me.id).first();
+  if (!row) return fail('That saved meal is gone.', 404);
+  let name = row.name, data = row.data;
+  if (body.name !== undefined) { name = cleanText(body.name, 60); if (!name) return fail('Give the meal a name.'); }
+  if (body.m !== undefined) {
+    if (!body.m || !Array.isArray(body.m.items) || !body.m.items.length) return fail('A saved meal needs at least one food.');
+    try { data = JSON.stringify({ items: cleanMeal(body.m).items }); } catch (e) { if (e instanceof ItemError) return fail(e.message); throw e; }
+  }
+  await env.DB.prepare('UPDATE saved SET name = ?, data = ? WHERE id = ? AND user_id = ?').bind(name, data, id, me.id).run();
+  return json({ ok: true, name, m: JSON.parse(data) });
 }
 
 async function searchPeople(url, env, me) {
@@ -271,13 +289,7 @@ async function api(req, env, url) {
   if (p === '/api/settle' && m === 'POST') return postSettle(req, env, me);
   if (p === '/api/saved' && m === 'GET') return listSaved(env, me);
   if (p === '/api/saved' && m === 'POST') return addSaved(req, env, me);
-  if ((r = p.match(/^\/api\/saved\/(\d+)$/)) && m === 'PATCH') {
-    const name = cleanText((await readJSON(req)).name, 60);
-    if (!name) return fail('Give the meal a name.');
-    const res = await env.DB.prepare('UPDATE saved SET name = ? WHERE id = ? AND user_id = ?').bind(name, Number(r[1]), me.id).run();
-    if (!res.meta.changes) return fail('That saved meal is gone.', 404);
-    return json({ ok: true, name });
-  }
+  if ((r = p.match(/^\/api\/saved\/(\d+)$/)) && m === 'PATCH') return editSaved(req, env, me, Number(r[1]));
   if ((r = p.match(/^\/api\/saved\/(\d+)$/)) && m === 'DELETE') {
     await env.DB.prepare('DELETE FROM saved WHERE id = ? AND user_id = ?').bind(Number(r[1]), me.id).run();
     return json({ ok: true });

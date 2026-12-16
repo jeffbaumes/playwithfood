@@ -22,12 +22,20 @@ Add `https://food.io27.com/mcp` as a remote MCP server (a custom connector in Cl
 `claude mcp add --transport http playwithfood https://food.io27.com/mcp` in Claude Code).
 The app opens a Play With Food sign-in page, you allow it, and it can then log, plan and check off meals.
 
-Sleep and exercise are tracked too. A day's data can carry `sleep: {h, bed, wake}` and `move: {walk, other, what, lift}`
-(see `src/lib.js`). MCP tools: `log_sleep`, `log_exercise`, `get_streaks`, `set_goals`; `get_days` shows both.
+Sleep and exercise are tracked too. A day's data can carry `sleep: {h, bed, wake}` and `move: {walk, other, what, lift, ex}`,
+where `ex` holds minutes of other kinds of exercise (`{run: 20, bike: 30}`; the kinds are `EXERCISES` in `public/shared.js`). MCP tools: `log_sleep`, `log_exercise`, `get_streaks`, `set_goals`; `get_days` shows both.
 There are four streaks (food, sleep, exercise, and everything, which needs all three on the same day).
 The sleep goal is a bedtime and a wake-up time (default 11 pm and 7 am, so 8 hours). A night counts when you were in bed
 by the goal bedtime and slept the goal length, each with 30 minutes of slack; entries with hours only are judged on hours.
-The exercise goal defaults to 30 minutes (a strength workout also counts).
+The exercise goal defaults to 30 minutes (a strength workout also counts). Exercise counts as negative calories: each kind has a
+MET value, and `burnOf` works out (MET − 1) × kg × hours from the weight in About you (70 kg if none is given). The day's calorie bar
+shows food minus that.
+
+About you (height, age, sex, activity, weight, goal weight and pace) feeds the goal calculator on the Me tab (`planGoals` in
+`public/shared.js`): Mifflin-St Jeor for maintenance, 500 calories a day per pound a week, protein at 0.8 g per pound of goal weight,
+fat at 30% and carbs for the rest. It is for adults only, won't aim below a BMI of 18.5 or under 1,200 (women) or 1,500 (men) calories,
+and caps loss at 1% of body weight a week. Carbs and fat goals (`goals.c`, `goals.f`) are optional; without them the app uses half and
+30% of the calories.
 
 Changing a goal never rewrites the past. Each change to the bedtime, wake-up time or exercise goal is recorded in `goals.hist`
 (`{from, bed, wake, move}`, oldest first, the first entry being the goal before the first change). A day is judged by the entry in force on
@@ -42,6 +50,11 @@ The server owns all of this: `POST /api/days/:date/changes` and `POST /api/settl
 ## Saving changes
 
 Each edit is a small op (`add`, `merge`, `qty`, `tf`, `puton`, `rm`, `eaten`, `clear`, `nv`, `sleep`, `move`) sent to `POST /api/days/:date/changes` with a change id, so a retry counts once, and the person's local date. The browser queues changes it couldn't send and retries them in order. The old `PUT /api/days/:date` still works for installed copies.
+Each food has a weight per serving (`gw`, grams, or millilitres for drinks; migration 0008 fills it in for the catalog), and the
+app shows it next to the serving. Nutrition set by hand on an item (`nv`) can also change its food groups (`gs`) and weight, and
+your own foods can have both too.
+Saved meals can be built in the Pantry without adding them to a day, named when saved, and edited later (`PATCH /api/saved/:id`
+takes `name`, `m` or both).
 Meals store a copy of each food's details (`fd`, or `cf` for your own foods), so editing a food later doesn't change past days unless you tick "also change past days".
 
 ## Changing foods and pixel art without a redeploy
