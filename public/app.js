@@ -431,6 +431,7 @@ const badges = () => (STATUS?STATUS.badges:[]);
 
 /* Rewards: each badge pops up once, the moment the server says it was earned. */
 const rewardQueue=[];
+let rewardTap={t:0,x:0,y:0}; // a quick second tap on "Yay!" shouldn't land on whatever was under the reward
 function showNextReward(){
   const b=rewardQueue.shift(), el=$('reward');
   if (!b){ el.hidden=true; return; }
@@ -788,6 +789,8 @@ document.addEventListener('click', async e=>{
   const el=e.target.closest('[data-act]'); if (!el) return;
   const card=el.closest('.meal'); if (card && card.dataset.swiped){ delete card.dataset.swiped; return; }
   const a=el.dataset.act, ds=el.dataset;
+  if (a==='rewardok') rewardTap={t:Date.now(), x:e.clientX, y:e.clientY};
+  else if (Date.now()-rewardTap.t<400 && Math.hypot(e.clientX-rewardTap.x, e.clientY-rewardTap.y)<40) return;
   try { switch(a){
     case 'authswap': authMode=authMode==='signup'?'login':'signup'; showAuth(); break;
     case 'authav': authAvatar=ds.id; document.querySelectorAll('.av-pick button').forEach(b=>b.classList.toggle('on',b===el)); break;
