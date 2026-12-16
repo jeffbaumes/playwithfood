@@ -5,7 +5,7 @@
    Strategy: network first, so you always get the newest app when online; the cached copy is only for when you're offline.
    The API, MCP and sign-in pages are never touched. */
 const CACHE = 'pwf-' + BUILD;
-const SHELL = ['/', '/app.js', '/sprites.js', '/manifest.json', '/icon-192.png'];
+const SHELL = ['/', '/boot.js', '/shared.js', '/app.js', '/sprites.js', '/manifest.json', '/icon-192.png'];
 const SKIP = /^\/(api|mcp|oauth|\.well-known)(\/|$)|^\/sw\.js$/;
 
 self.addEventListener('install', e => {

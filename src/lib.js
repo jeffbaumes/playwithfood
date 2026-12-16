@@ -1,14 +1,17 @@
 // Shared helpers for the API, OAuth and MCP: responses, hashing, sessions, sign-in, validation.
+import { SLOTS, DATE_RE, TF, MAX_SERVINGS, FOOD_GROUPS, cleanText, DEFAULT_GOALS, sleepHours, normGoals, recordGoalChange, goalsAt, applyGoals, cleanSleep, cleanMove, foodDone, sleepDone, moveDone, activeMinutes, doneFor, statusFor, REST_KEY, KINDS, addDays } from '../public/shared.js';
 
 const COOKIE = 'pwf_s';
 const SESSION_DAYS = 60;
 // PBKDF2 cost is limited by the Workers free plan's per-request CPU budget.
-const PBKDF2_ITER = 25000;
+/* PBKDF2 rounds for new hashes. Each person's own count is in users.pw_iter; hashes made with fewer are redone at sign-in. */
+const PBKDF2_ITER = 100000;
+const LEGACY_ITER = 25000;
 const MAX_FAILS = 5, LOCK_MS = 5 * 60 * 1000;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const HANDLE_RE = /^[a-z0-9_]{3,20}$/i;
-const SLOTS = ['breakfast', 'lunch', 'dinner', 'snacks'];
 
+/* An error whose message is meant for the person (the API shows it as is; other errors become "Something went wrong"). */
+class UserError extends Error { constructor(message, status = 400) { super(message); this.status = status; } }
 const enc = new TextEncoder();
 const now = () => Date.now();
 
@@ -31,9 +34,9 @@ async function sha256(s) {
   const d = await crypto.subtle.digest('SHA-256', enc.encode(s));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
-async function hashPassword(password, salt) {
+async function hashPassword(password, salt, iterations = PBKDF2_ITER) {
   const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: PBKDF2_ITER }, key, 256);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations }, key, 256);
   return new Uint8Array(bits);
 }
 function sameBytes(a, b) {
@@ -79,11 +82,8 @@ function publicUser(u) {
 function ownUser(u) {
   return { ...publicUser(u), goals: goalsOf(u), state: JSON.parse(u.state), admin: !!u.is_admin };
 }
-/* Daily goals. Sleep (hours) and exercise (minutes) have defaults, so older accounts need no migration. */
-/* Times are minutes after midnight. The sleep goal is a bedtime and a wake-up time; goals.sleep (hours) follows from them. */
-const DEFAULT_GOALS = { kcal: 2000, p: 100, bed: 23 * 60, wake: 7 * 60, move: 30 };
-const sleepHours = (bed, wake) => ((wake - bed + 1440) % 1440) / 60;
-const goalsOf = (u) => { const g = { ...DEFAULT_GOALS, ...JSON.parse(u.goals) }; g.sleep = sleepHours(g.bed, g.wake); return g; };
+/* Daily goals live in shared.js; goalsOf fills in the defaults for older accounts. */
+const goalsOf = (u) => normGoals(JSON.parse(u.goals));
 const hhmm = (m) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
 /* "22:30" or "10:30 pm" to minutes after midnight, or null. */
 function parseTime(t) {
@@ -93,47 +93,12 @@ function parseTime(t) {
   if (m[3]) { if (h < 1 || h > 12) return null; h = (h % 12) + (m[3] === 'pm' ? 12 : 0); }
   return h <= 23 && min <= 59 ? h * 60 + min : null;
 }
-/* Goal history. Changing the bedtime, wake-up time or exercise goal must not rewrite past days, so each change is recorded as
-   goals.hist = [{from: 'YYYY-MM-DD', bed, wake, move}, ...] (oldest first). The first entry has from '0000-00-00' and holds the goal
-   before the first change. A day is judged by the entry in force on its date (goalsAt); a change takes effect from the date it was made. */
-const NO_DATE = '0000-00-00';
-function recordGoalChange(goals, before, from) {
-  let h = (goals.hist || []).filter((e) => e.from !== from);
-  if (!h.length) h.push({ from: NO_DATE, bed: before.bed, wake: before.wake, move: before.move });
-  h.push({ from, bed: goals.bed, wake: goals.wake, move: goals.move });
-  h.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
-  if (h.length > 40) { h = h.slice(-40); h[0] = { ...h[0], from: NO_DATE }; }
-  goals.hist = h;
-}
-/* The goals in force on a date. */
-function goalsAt(g, date) {
-  let e = null;
-  for (const x of (g && g.hist) || []) { if (x.from <= date) e = x; else break; }
-  return e ? { ...g, bed: e.bed, wake: e.wake, move: e.move, sleep: sleepHours(e.bed, e.wake) } : g;
-}
-/* Applies goal changes in place, ignoring anything out of range. `from` is the local date the change is made, for the history. Returns the goals. */
-function applyGoals(goals, g, from) {
-  if (!g || typeof g !== 'object') return goals;
-  const before = { bed: goals.bed, wake: goals.wake, move: goals.move };
-  const k = Number(g.kcal), p = Number(g.p), bed = Number(g.bed), wake = Number(g.wake), m = Number(g.move);
-  if (k >= 1000 && k <= 6000) goals.kcal = Math.round(k);
-  if (p >= 20 && p <= 400) goals.p = Math.round(p);
-  if (g.bed != null && bed >= 0 && bed < 1440) goals.bed = Math.round(bed / 5) * 5 % 1440;
-  if (g.wake != null && wake >= 0 && wake < 1440) goals.wake = Math.round(wake / 5) * 5 % 1440;
-  if (m >= 5 && m <= 300) goals.move = Math.round(m / 5) * 5;
-  goals.sleep = sleepHours(goals.bed ?? DEFAULT_GOALS.bed, goals.wake ?? DEFAULT_GOALS.wake);
-  if (from && DATE_RE.test(from) && (goals.bed !== before.bed || goals.wake !== before.wake || goals.move !== before.move)) recordGoalChange(goals, before, from);
-  return goals;
-}
 const visOf = (u) => { try { return JSON.parse(u.state).vis || 'followers'; } catch { return 'followers'; } };
 
 async function readJSON(req, maxBytes = 64 * 1024) {
   const text = await req.text();
-  if (text.length > maxBytes) throw new Error('Request is too large.');
-  try { return JSON.parse(text || '{}'); } catch { throw new Error('Request body is not valid JSON.'); }
-}
-function cleanText(s, max) {
-  return String(s ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, max);
+  if (text.length > maxBytes) throw new UserError('Request is too large.');
+  try { return JSON.parse(text || '{}'); } catch { throw new UserError('Request body is not valid JSON.'); }
 }
 const isoDaysAgo = (n) => new Date(now() - n * 864e5).toISOString().slice(0, 10);
 
@@ -145,7 +110,8 @@ async function checkLogin(env, handleIn, passwordIn) {
   const wrong = { error: 'That handle and password don’t match.', status: 401 };
   if (!user) { await hashPassword(password, new Uint8Array(16)); return wrong; }
   if (user.locked_until > now()) return { error: 'Too many tries. Wait a few minutes and try again.', status: 429 };
-  const hash = await hashPassword(password, unb64(user.pw_salt));
+  const iter = user.pw_iter || LEGACY_ITER;
+  const hash = await hashPassword(password, unb64(user.pw_salt), iter);
   if (!sameBytes(hash, unb64(user.pw_hash))) {
     const fails = user.fail_count + 1;
     await env.DB.prepare('UPDATE users SET fail_count = ?, locked_until = ? WHERE id = ?')
@@ -153,6 +119,10 @@ async function checkLogin(env, handleIn, passwordIn) {
     return wrong;
   }
   await env.DB.prepare('UPDATE users SET fail_count = 0, locked_until = 0 WHERE id = ?').bind(user.id).run();
+  if (iter < PBKDF2_ITER) { // we have the password in hand: store it again, stronger
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    await env.DB.prepare('UPDATE users SET pw_hash = ?, pw_salt = ?, pw_iter = ? WHERE id = ?').bind(b64(await hashPassword(password, salt)), b64(salt), PBKDF2_ITER, user.id).run();
+  }
   return { user };
 }
 
@@ -166,91 +136,94 @@ function validDay(d) {
   return true;
 }
 
+/* ---------- Items inside meals ----------
+   An item is {k, id, q, tf?, label?, in?, cf?, nv?}. cleanItems returns a tidy copy of a list of items, or throws a
+   ItemError (a message people may see) if the list can't be made safe. Anything it doesn't know is dropped. */
+class ItemError extends UserError {}
+function cleanItems(items) {
+  if (!Array.isArray(items) || items.length > 40) throw new ItemError('A meal can hold at most 40 items.');
+  const num = (v, max) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? Math.min(Math.round(n * 10) / 10, max) : 0; };
+  const out = [], seen = new Set();
+  for (const it of items) {
+    if (!it || typeof it !== 'object' || Array.isArray(it)) throw new ItemError('That meal doesn’t look right.');
+    const o = { k: 0, id: '', q: 0, tf: null };
+    if (typeof it.id !== 'string' || !/^[a-z0-9_]{1,40}$/.test(it.id) || it.id in Object.prototype) throw new ItemError('A food in that meal has an odd id.');
+    o.id = it.id;
+    const q = typeof it.q === 'number' ? it.q : NaN;
+    if (!(q > 0)) throw new ItemError('Servings have to be a number above 0.');
+    o.q = Math.min(Math.round(q * 100) / 100, MAX_SERVINGS);
+    // k: whole number. A repeat (older apps could make them) gets a fresh number; `in` keeps pointing at the first.
+    if (!Number.isInteger(it.k) || it.k < 0 || it.k > 1e9) throw new ItemError('That meal doesn’t look right.');
+    o.k = it.k;
+    o._dup = seen.has(it.k); seen.add(it.k);
+    if (typeof it.tf === 'string' && Object.hasOwn(TF, it.tf)) o.tf = it.tf; // otherwise null, as the app writes it
+    if (it.label != null) { const l = cleanText(typeof it.label === 'string' ? it.label : '', 40); if (l) o.label = l; }
+    if (it.in != null) o._in = it.in;
+    if (it.nv && typeof it.nv === 'object') o.nv = { kcal: num(it.nv.kcal, 5000), p: num(it.nv.p, 500), c: num(it.nv.c, 1000), f: num(it.nv.f, 500) };
+    if (it.cf && typeof it.cf === 'object') { try { o.cf = cleanFood(it.cf); } catch { /* a bad copy is dropped; the food is looked up by id */ } }
+    if (it.fd && typeof it.fd === 'object') {
+      const name = cleanText(it.fd.name, 40);
+      if (name) {
+        o.fd = { name, serv: cleanText(it.fd.serv, 30) || '1 serving', kcal: num(it.fd.kcal, 5000), p: num(it.fd.p, 500), f: num(it.fd.f, 500), c: num(it.fd.c, 1000) };
+        if (it.fd.gs && typeof it.fd.gs === 'object') {
+          const gs = {};
+          for (const k of ['fruit', 'veg', 'grain', 'protein', 'dairy']) { const n = Number(it.fd.gs[k]); if (n > 0 && n <= 10) gs[k] = Math.round(n * 100) / 100; }
+          if (Object.keys(gs).length) o.fd.gs = gs;
+        }
+        if (it.fd.add && typeof it.fd.add === 'object') o.fd.add = { kcal: num(it.fd.add.kcal, 500), f: num(it.fd.add.f, 100) };
+      }
+    }
+    out.push(o);
+  }
+  let next = Math.max(0, ...out.map((o) => o.k)) + 1;
+  const byK = new Map();
+  for (const o of out) { if (o._dup) o.k = next++; else byK.set(o.k, o); }
+  const inside = new Set(out.filter((o) => o._in != null).map((o) => o.k));
+  for (const o of out) {
+    const host = byK.get(o._in);
+    // `in` has to be a whole number naming another item that is not itself inside something (one level deep).
+    if (o._in != null && Number.isInteger(o._in) && host && host !== o && !inside.has(host.k)) o.in = o._in;
+  }
+  for (const o of out) { delete o._in; delete o._dup; }
+  return out;
+}
+/* Tidy copy of a meal: its items and whether it was eaten. */
+function cleanMeal(m) {
+  if (!m || typeof m !== 'object' || !Array.isArray(m.items)) throw new ItemError('That meal doesn’t look right.');
+  return { items: cleanItems(m.items), eaten: !!m.eaten };
+}
+
 /* ---------- Sleep and exercise ----------
    A day can also carry  sleep: {h, bed, wake}  (hours slept the night before; bed and wake are minutes after midnight,
    and h follows from them. Entries made by hours alone have no bed or wake)
    and  move: {walk, other, what, lift}  (walking minutes, other minutes with an optional name, strength workout done). */
-const mins = (v) => { const n = Math.round(Number(v)); return n > 0 ? Math.min(n, 600) : 0; };
-function cleanSleep(s) {
-  if (!s || typeof s !== 'object') return null;
-  const t = (v) => (v != null && Number.isInteger(+v) && +v >= 0 && +v < 1440 ? +v : null), bed = t(s.bed), wake = t(s.wake);
-  if (bed != null && wake != null && bed !== wake) return { h: Math.round(sleepHours(bed, wake) * 100) / 100, bed, wake };
-  const h = Math.round(Number(s.h) * 4) / 4;
-  return h > 0 && h <= 16 ? { h } : null;
-}
-function cleanMove(m) {
-  if (!m || typeof m !== 'object') return null;
-  const o = {};
-  if (mins(m.walk)) o.walk = mins(m.walk);
-  if (mins(m.other)) { o.other = mins(m.other); const what = cleanText(m.what, 30); if (what) o.what = what; }
-  if (m.lift) o.lift = true;
-  return Object.keys(o).length ? o : null;
-}
 /* Copy of a day with its sleep and exercise tidied; empty ones are dropped. */
 function cleanDay(d) {
   if (!d || typeof d !== 'object') return d;
   const out = { ...d }, sl = cleanSleep(d.sleep), mv = cleanMove(d.move);
+  for (const s of SLOTS) if (d[s] !== undefined) out[s] = cleanMeal(d[s]);
   if (sl) out.sleep = sl; else delete out.sleep;
   if (mv) out.move = mv; else delete out.move;
   return out;
 }
 const emptyDay = (d) => SLOTS.every((s) => !d[s] || !d[s].items.length) && !d.rest && !d.restSleep && !d.restMove && !d.sleep && !d.move;
 
-/* What counts as done. Food: breakfast, lunch and dinner planned and every planned meal eaten.
-   Sleep: at least the sleep goal. Exercise: a strength workout, or walking plus other minutes reaching the goal. */
-const foodDone = (d) => !!d && ['breakfast', 'lunch', 'dinner'].every((s) => d[s] && d[s].items.length)
-  && SLOTS.every((s) => !d[s] || !d[s].items.length || d[s].eaten);
-/* Minutes after noon, so bedtimes either side of midnight compare in order (23:00 is before 01:00). */
-const afterNoon = (m) => (m - 720 + 1440) % 1440;
-const GRACE = 30; // minutes of slack on bedtime and on sleep length
-const sleepDone = (d, g) => !!(d && d.sleep && d.sleep.h * 60 >= g.sleep * 60 - GRACE
-  && (d.sleep.bed == null || afterNoon(d.sleep.bed) <= afterNoon(g.bed) + GRACE));
-const activeMinutes = (d) => (d && d.move ? (d.move.walk || 0) + (d.move.other || 0) : 0);
-const moveDone = (d, g) => !!(d && d.move && (d.move.lift || activeMinutes(d) >= g.move));
-const KINDS = ['food', 'sleep', 'move', 'all'];
-function doneFor(kind, d, g) {
-  if (kind === 'food') return foodDone(d);
-  if (kind === 'sleep') return sleepDone(d, g);
-  if (kind === 'move') return moveDone(d, g);
-  return foodDone(d) && sleepDone(d, g) && moveDone(d, g);
-}
-/* Rest days are per streak: d.rest covers food, d.restSleep covers sleep, d.restMove covers exercise.
-   A day is 'done', 'rest' (covered by a rest day) or 'miss'. For everything, each part must be done or covered. */
-const REST_KEY = { food: 'rest', sleep: 'restSleep', move: 'restMove' };
-function statusFor(kind, d, g) {
-  if (kind === 'all') {
-    const ps = ['food', 'sleep', 'move'].map((k) => statusFor(k, d, g));
-    return ps.every((x) => x === 'done') ? 'done' : ps.every((x) => x !== 'miss') ? 'rest' : 'miss';
-  }
-  return doneFor(kind, d, g) ? 'done' : d && d[REST_KEY[kind]] ? 'rest' : 'miss';
-}
-const addDays = (date, n) => new Date(Date.parse(date + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
-/* Complete days in a row ending today (or yesterday), each judged by the goals in force on its date. Rest days keep a streak going without adding to it. */
-function streakOf(days, kind, g, today) {
-  let n = 0;
-  for (let i = 1; i <= 400; i++) {
-    const date = addDays(today, -i), st = statusFor(kind, days[date], goalsAt(g, date));
-    if (st === 'done') n++; else if (st === 'rest') continue; else break;
-  }
-  return n + (doneFor(kind, days[today], goalsAt(g, today)) ? 1 : 0);
-}
-
 async function canSee(env, viewer, owner) {
   if (viewer.id === owner.id) return true;
+  if (await env.DB.prepare('SELECT 1 FROM blocks WHERE user_id = ? AND blocked_id = ?').bind(owner.id, viewer.id).first()) return false;
   const vis = visOf(owner);
   if (vis === 'public') return true;
   if (vis === 'me') return false;
-  const f = await env.DB.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ?').bind(viewer.id, owner.id).first();
+  const f = await env.DB.prepare("SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ? AND status = 'ok'").bind(viewer.id, owner.id).first();
   return !!f;
 }
 
-const FOOD_GROUPS = ['fruit','veg','grain','protein','dairy','topping','drink','treat'];
 function cleanFood(b) {
   const num = (v, max) => { const n = Number(v); return Number.isFinite(n) && n >= 0 && n <= max ? Math.round(n * 10) / 10 : 0; };
   const name = cleanText(b.name, 40);
-  if (!name) throw new Error('Give the food a name.');
+  if (!name) throw new UserError('Give the food a name.');
   const icon = cleanText(b.icon, 40);
-  if (!/^[a-z0-9_]+(:[a-zA-Z]{1,3})?$/.test(icon)) throw new Error('Pick an icon for the food.');
+  if (!/^[a-z0-9_]+(:[a-zA-Z]{1,3})?$/.test(icon)) throw new UserError('Pick an icon for the food.');
   return {
     name, icon,
     g: FOOD_GROUPS.includes(b.g) ? b.g : 'treat',
@@ -259,4 +232,4 @@ function cleanFood(b) {
   };
 }
 
-export { COOKIE, SESSION_DAYS, PBKDF2_ITER, DATE_RE, HANDLE_RE, SLOTS, enc, now, json, fail, b64, unb64, sha256, hashPassword, sameBytes, cookieValue, sessionCookie, startSession, currentUser, publicUser, ownUser, goalsOf, goalsAt, applyGoals, DEFAULT_GOALS, sleepHours, hhmm, parseTime, visOf, readJSON, cleanText, isoDaysAgo, checkLogin, validDay, cleanDay, cleanSleep, cleanMove, emptyDay, foodDone, sleepDone, moveDone, activeMinutes, doneFor, statusFor, REST_KEY, streakOf, addDays, KINDS, canSee, FOOD_GROUPS, cleanFood };
+export { UserError, COOKIE, SESSION_DAYS, PBKDF2_ITER, LEGACY_ITER, DATE_RE, HANDLE_RE, SLOTS, enc, now, json, fail, b64, unb64, sha256, hashPassword, sameBytes, cookieValue, sessionCookie, startSession, currentUser, publicUser, ownUser, goalsOf, goalsAt, applyGoals, DEFAULT_GOALS, sleepHours, hhmm, parseTime, visOf, readJSON, cleanText, isoDaysAgo, checkLogin, validDay, cleanItems, cleanMeal, ItemError, MAX_SERVINGS, cleanDay, cleanSleep, cleanMove, emptyDay, foodDone, sleepDone, moveDone, activeMinutes, doneFor, statusFor, REST_KEY, addDays, KINDS, canSee, FOOD_GROUPS, cleanFood };

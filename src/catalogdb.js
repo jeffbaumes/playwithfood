@@ -1,23 +1,25 @@
-// The shared food catalog as the app sees it: the built-in foods and sprites from public/sprites.js
-// (via the generated catalog.js), plus admin changes stored in D1. Also validation and PNG previews of sprites.
+// The shared food catalog: every food and food sprite lives in D1 (tables catalog_foods and catalog_sprites), edited by admins through the
+// API and the admin tools. Interface icons and the mystery food stay in code (shared.js). Also validation and PNG previews of sprites.
 
-import { json, fail, now, readJSON, cleanText } from './lib.js';
-import { TF, FOODS as BUILTIN_FOODS, PAL, SPR as BUILTIN_SPR } from './catalog.js';
+import { json, fail, now, readJSON } from './lib.js';
+import { TF, PAL, CORE_SPR, HOLD_SHAPES, FOOD_GROUPS, MYSTERY, cleanText } from '../public/shared.js';
 
-const GROUPS = ['fruit', 'veg', 'grain', 'protein', 'dairy', 'topping', 'drink', 'treat'];
+const GROUPS = FOOD_GROUPS;
 const GS_KEYS = ['fruit', 'veg', 'grain', 'protein', 'dairy'];
-export const SHAPES = ['bowl', 'slice', 'bun', 'tortilla', 'pizza', 'pancake', 'waffle', 'bagel', 'spud', 'mash', 'blob', 'fried'];
+export const SHAPES = HOLD_SHAPES;
 const FORMS = ['piece', 'drink', 'bowl'];
 const ID_RE = /^[a-z][a-z0-9_]{1,40}$/;
 const SPRITE_RE = /^[a-z][a-z0-9_]{1,30}$/;
 const SPEC_RE = /^([a-z][a-z0-9_]{1,30})(?::([a-zA-Z]{1,3}))?$/;
 const PAL_KEYS = Object.keys(PAL).join('');
+const BUILTIN_SPR = CORE_SPR;
 const MAX_SIDE = 16;
 
 export class CatalogError extends Error {}
 const bad = (m) => { throw new CatalogError(m); };
 
-/* ---------- Loading, with a short per-isolate cache ---------- */
+/* ---------- Loading, with a short per-isolate cache ----------
+   Rows are never deleted (a deleted food is stored as hidden), so the newest updated_at only goes up and works as the catalog version. */
 
 let cache = null;
 const TTL = 15 * 1000;
@@ -26,26 +28,22 @@ export const invalidateCatalog = () => { cache = null; };
 export async function getCatalog(env) {
   if (cache && cache.at > now() - TTL) return cache;
   const [{ results: foods }, { results: sprites }] = await Promise.all([
-    env.DB.prepare('SELECT id, data, updated_at FROM catalog_foods').all(),
-    env.DB.prepare('SELECT name, grid, updated_at FROM catalog_sprites').all(),
+    env.DB.prepare('SELECT id, data, updated_at FROM catalog_foods ORDER BY sort, updated_at, id').all(),
+    env.DB.prepare('SELECT name, grid, updated_at FROM catalog_sprites ORDER BY name').all(),
   ]);
-  const SPR = { ...BUILTIN_SPR };
-  const changedSprites = {};
-  for (const s of sprites) { SPR[s.name] = s.grid; changedSprites[s.name] = s.grid; }
-  const F = Object.fromEntries(BUILTIN_FOODS.map((f) => [f.id, f]));
-  const changedFoods = [];
-  for (const r of foods) {
-    const d = JSON.parse(r.data);
-    changedFoods.push({ id: r.id, ...d });
-    F[r.id] = d.hidden ? { ...(F[r.id] || {}), ...d, id: r.id, hidden: true } : { ...d, id: r.id };
-  }
-  const list = [...BUILTIN_FOODS.filter((f) => f.id !== 'mystery').map((f) => F[f.id]), ...changedFoods.filter((d) => !BUILTIN_FOODS.some((f) => f.id === d.id)).map((d) => F[d.id])]
-    .filter((f) => f && !f.hidden);
-  list.push(F.mystery);
+  const SPR = { ...CORE_SPR }, drawn = {};
+  for (const s of sprites) { SPR[s.name] = s.grid; drawn[s.name] = s.grid; }
+  const all = foods.map((r) => ({ id: r.id, ...JSON.parse(r.data) }));
+  const F = Object.fromEntries(all.map((f) => [f.id, f]));
+  F.mystery = MYSTERY;
+  const list = all.filter((f) => !f.hidden);
+  list.push(MYSTERY);
   const version = Math.max(0, ...foods.map((r) => r.updated_at), ...sprites.map((r) => r.updated_at));
-  cache = { at: now(), version, F, FOODS: list, SPR, SPRITES: Object.keys(SPR), changes: { version, foods: changedFoods, sprites: changedSprites } };
+  cache = { at: now(), version, F, FOODS: list, SPR, SPRITES: Object.keys(SPR), payload: { version, foods: all, sprites: drawn } };
   return cache;
 }
+/* The next version number: always above the current one, even if the clock stands still. */
+const nextVersion = async (env) => { const cat = await getCatalog(env); return Math.max(now(), cat.version + 1); };
 
 /* ---------- Validation ---------- */
 
@@ -124,9 +122,15 @@ export function buildFood(id, body, existing, SPR) {
     if (!b.v) delete f.v;
     else { f.v = {}; for (const [t, s] of Object.entries(b.v)) { if (!TF[t]) bad(`v keys are preparations.`); f.v[t] = spriteSpec(s, SPR, `v.${t}`); } }
   }
+  if (b.smooth !== undefined) { if (b.smooth) f.smooth = 1; else delete f.smooth; }
+  for (const k of ['starter', 'avatar']) if (b[k] !== undefined) { if (!b[k]) delete f[k]; else if (Number.isInteger(b[k]) && b[k] > 0 && b[k] < 1000) f[k] = b[k]; else bad(`${k} is a whole number from 1 (its place in the list), or 0 to leave it out.`); }
+  if (b.hbt !== undefined) {
+    if (!b.hbt) delete f.hbt;
+    else { f.hbt = {}; for (const [t, shape] of Object.entries(b.hbt)) { if (t && !TF[t]) bad('hbt keys are preparations (or "" for plain).'); if (!HOLD_SHAPES.includes(shape)) bad(`hbt values are one of ${HOLD_SHAPES.join(', ')}.`); f.hbt[t] = shape; } }
+  }
   if (f.form === 'bowl' && !f.holds) f.holds = 'bowl';
   if (f.form === 'bowl' && !f.fill) bad('Bowl foods need fill: three palette letters for what is in the bowl.');
-  if (f.form !== 'bowl' && !f.holds && !SPR[(f.spr || f.id).split(':')[0]]) bad('Give the food a sprite (or draw one named after its id first).');
+  if (f.form !== 'bowl' && !f.holds && !f.hbt && !SPR[(f.spr || f.id).split(':')[0]]) bad('Give the food a sprite (or draw one named after its id first).');
   f.id = id;
   return f;
 }
@@ -189,48 +193,70 @@ export const b64png = (png) => { let s = ''; for (let i = 0; i < png.length; i +
 
 /* ---------- Writes (admin only; callers check) ---------- */
 
+/* Each change keeps what was there before it, so the last change can be undone. */
+const remember = (env, kind, key, data, at) => env.DB.prepare('INSERT INTO catalog_history (kind, key, data, at) VALUES (?, ?, ?, ?)').bind(kind, key, data, at);
+async function writeSprite(env, name, grid) {
+  const at = await nextVersion(env);
+  const before = await env.DB.prepare('SELECT grid FROM catalog_sprites WHERE name = ?').bind(name).first();
+  await env.DB.batch([
+    remember(env, 'sprite', name, before ? before.grid : null, at),
+    env.DB.prepare('INSERT INTO catalog_sprites (name, grid, updated_at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET grid = excluded.grid, updated_at = excluded.updated_at').bind(name, grid, at),
+  ]);
+  invalidateCatalog();
+}
+async function writeFood(env, id, data) {
+  const at = await nextVersion(env);
+  const before = await env.DB.prepare('SELECT data FROM catalog_foods WHERE id = ?').bind(id).first();
+  await env.DB.batch([
+    remember(env, 'food', id, before ? before.data : null, at),
+    env.DB.prepare('INSERT INTO catalog_foods (id, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at').bind(id, JSON.stringify(data), at),
+  ]);
+  invalidateCatalog();
+}
+const lastChange = (env, kind, key) => env.DB.prepare('SELECT id, data FROM catalog_history WHERE kind = ? AND key = ? ORDER BY id DESC LIMIT 1').bind(kind, key).first();
+
 export async function saveSprite(env, name, grid) {
   if (!SPRITE_RE.test(name)) bad('Sprite names are lowercase letters, numbers and underscores.');
   const g = cleanGrid(grid);
-  await env.DB.prepare('INSERT INTO catalog_sprites (name, grid, updated_at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET grid = excluded.grid, updated_at = excluded.updated_at').bind(name, g, now()).run();
-  invalidateCatalog();
+  await writeSprite(env, name, g);
   return g;
 }
+/* Puts a sprite back to the drawing it had before its last change. */
 export async function resetSprite(env, name) {
+  const last = await lastChange(env, 'sprite', name);
+  if (!last || last.data == null) bad('That sprite has no earlier drawing to go back to.');
   const cat = await getCatalog(env);
-  if (!BUILTIN_SPR[name] && Object.values(cat.F).some((f) => !f.hidden && ((f.spr || f.id).split(':')[0] === name))) bad('A food still uses that sprite. Give it another sprite first.');
-  await env.DB.prepare('DELETE FROM catalog_sprites WHERE name = ?').bind(name).run();
-  invalidateCatalog();
-  return { name, now: BUILTIN_SPR[name] ? 'the built-in drawing' : 'removed' };
+  if (!cat.SPR[name]) bad('No sprite has that name.');
+  await writeSprite(env, name, last.data);
+  return { name, now: 'the drawing it had before its last change' };
 }
 export async function saveFood(env, id, body) {
   const cat = await getCatalog(env);
   const f = buildFood(id, body, cat.F[id], cat.SPR);
   const { id: _, ...data } = f;
-  await env.DB.prepare('INSERT INTO catalog_foods (id, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at').bind(id, JSON.stringify(data), now()).run();
-  invalidateCatalog();
+  await writeFood(env, id, data);
   return f;
 }
 /* delete: take it out of the catalog for everyone (stored as hidden, so meals that already have it still draw it).
-   reset: drop admin changes; a built-in goes back to how it shipped, an added food is removed. */
+   reset: undo the food's last change (a deleted food comes back; a food that was just added goes hidden). */
 export async function removeFood(env, id, mode = 'delete') {
   if (id === 'mystery') bad('The mystery food has to stay.');
   if (mode === 'hide') mode = 'delete';
   if (!['delete', 'reset'].includes(mode)) bad('mode is "delete" or "reset".');
-  const builtin = BUILTIN_FOODS.find((f) => f.id === id);
   const cat = await getCatalog(env);
   if (!cat.F[id]) bad(id.startsWith('c_') ? 'That is someone’s own food, not a catalog food.' : 'No catalog food has that id.');
   if (mode === 'reset') {
-    if (!cat.changes.foods.some((f) => f.id === id)) bad('That food has no admin changes to undo.');
-    await env.DB.prepare('DELETE FROM catalog_foods WHERE id = ?').bind(id).run();
-    invalidateCatalog();
-    return { id, done: builtin ? 'restored to how it shipped' : 'removed (it was added by an admin)' };
+    const last = await lastChange(env, 'food', id);
+    if (!last) bad('That food has no changes to undo.');
+    const data = last.data == null ? { ...cat.F[id], hidden: true } : JSON.parse(last.data);
+    delete data.id;
+    await writeFood(env, id, data);
+    return { id, done: last.data == null ? 'taken back out of the catalog (it was added by the last change)' : 'put back to how it was before its last change' };
   }
-  if (cat.F[id].hidden) bad('That food is already deleted. Use mode "reset" to bring a built-in food back.');
+  if (cat.F[id].hidden) bad('That food is already deleted. Use mode "reset" to bring it back.');
   const { id: _, hidden, ...data } = cat.F[id];
-  await env.DB.prepare('INSERT INTO catalog_foods (id, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at').bind(id, JSON.stringify({ ...data, hidden: true }), now()).run();
-  invalidateCatalog();
-  return { id, done: 'deleted from the catalog for everyone; meals that already have it still show it' + (builtin ? '. Use mode "reset" to bring it back.' : '') };
+  await writeFood(env, id, { ...data, hidden: true });
+  return { id, done: 'deleted from the catalog for everyone; meals that already have it still show it. Use mode "reset" to bring it back.' };
 }
 
 /* ---------- HTTP: GET /api/catalog (public) and admin writes ---------- */
@@ -239,9 +265,9 @@ export async function catalogRoute(req, env, url, me) {
   const p = url.pathname, m = req.method;
   if (p === '/api/catalog' && m === 'GET') {
     const cat = await getCatalog(env);
-    const etag = `"c${cat.version}"`;
+    const etag = `"c2-${cat.version}"`;
     if (req.headers.get('if-none-match') === etag) return new Response(null, { status: 304, headers: { etag } });
-    return json(cat.changes, 200, { etag, 'cache-control': 'no-cache' });
+    return json(cat.payload, 200, { etag, 'cache-control': 'no-cache' });
   }
   if (!me) return fail('Please sign in.', 401);
   if (!me.is_admin) return fail('Only admins can change the catalog.', 403);

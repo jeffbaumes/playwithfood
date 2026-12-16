@@ -1,35 +1,33 @@
 // MCP server (Streamable HTTP, stateless JSON responses) at /mcp.
 // AI apps sign in with OAuth (see oauth.js) and then read and change the person's meals with these tools.
 
-import { json, now, DATE_RE, SLOTS, validDay, emptyDay, cleanFood, cleanText, visOf, goalsOf, goalsAt, applyGoals, hhmm, parseTime, cleanSleep, cleanMove, sleepDone, moveDone, activeMinutes, doneFor, streakOf, addDays, KINDS } from './lib.js';
+import { json, now, DATE_RE, SLOTS, ItemError, cleanFood, cleanText, visOf, goalsOf, goalsAt, applyGoals, hhmm, parseTime, cleanSleep, cleanMove, sleepDone, moveDone, activeMinutes, foodDone } from './lib.js';
+import { MAX_ITEMS, TF, PAL, ICON_DISHES, GROUPS, RuleError, customFood, cfOf, foodOf, addItem, mergeItems, newK, canHold, itemName, isDrink, nutOf, applyOp, planned } from '../public/shared.js';
 import { cors, bearerUser } from './oauth.js';
-import { TF, ICON_DISHES, HOLD_BY_TF, PAL } from './catalog.js';
 import { getCatalog, saveFood as saveCatalogFood, removeFood, saveSprite, resetSprite, resolveGrid, gridPNG, b64png, cleanGrid, CatalogError, SHAPES } from './catalogdb.js';
+import { readDays, changeDay, updatePastDays } from './days.js';
+import { settle } from './progress.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 /* The live catalog (built-in plus admin changes), refreshed at the start of every tool call. */
 let F = {}, FOODS = [], SPRITES = [], SPR = {};
-const GS_FOR = { fruit: { fruit: 1 }, veg: { veg: 1 }, grain: { grain: 1 }, protein: { protein: 1 }, dairy: { dairy: 1 } };
-const GROUP_TARGETS = { fruit: 2, veg: 3, grain: 6, protein: 5, dairy: 3 };
-const MAX_ITEMS = 40;
+const GROUP_TARGETS = Object.fromEntries(GROUPS.map((g) => [g.k, g.t]));
 
 class ToolError extends Error {}
 const r1 = (n) => Math.round(n * 10) / 10;
 
 /* ---------- Foods ---------- */
 
-const customDef = (id, d) => ({ id, name: d.name, g: d.g, serv: d.serv || '1 serving', kcal: +d.kcal || 0, p: +d.p || 0, f: +d.f || 0, c: +d.c || 0, gs: GS_FOR[d.g] || {}, tf: [], form: d.g === 'drink' ? 'drink' : 'piece', custom: true, icon: d.icon });
 
 async function loadMine(env, me) {
   const { results } = await env.DB.prepare('SELECT id, data FROM custom_foods WHERE user_id = ? ORDER BY updated_at DESC LIMIT 300').bind(me.id).all();
-  return results.map((r) => customDef('c_' + r.id, JSON.parse(r.data)));
+  return results.map((r) => customFood('c_' + r.id, JSON.parse(r.data)));
 }
-const defOf = (it, mine) => F[it.id] || mine.find((f) => f.id === it.id) || (it.cf ? customDef(it.id, it.cf) : { ...F.mystery, id: it.id, name: 'Unknown food' });
 
 function foodSummary(f) {
   const o = { id: f.id, name: f.name, group: f.g, serving: f.serv, kcal: f.kcal, protein: f.p, fat: f.f, carbs: f.c };
   if (f.tf && f.tf.length) o.preparations = f.tf;
-  if (HOLD_BY_TF[f.id]) o.can_hold = 'when ' + Object.keys(HOLD_BY_TF[f.id]).map((k) => k || 'plain').join(', ');
+  if (f.hbt) o.can_hold = 'when ' + Object.keys(f.hbt).map((k) => k || 'plain').join(', ');
   else if (f.holds) o.can_hold = true;
   if (f.form === 'drink') o.drink = true;
   o.source = f.custom ? 'mine' : 'catalog';
@@ -64,73 +62,51 @@ function findFood(mine, ref) {
   throw new ToolError(`No food matches "${s}".` + (near.length ? ` Close matches: ${near.join(', ')}.` : ' Use search_foods, or create_my_food to make the person their own.'));
 }
 
-/* ---------- Meals: items are {k, id, q, tf, label?, in?, cf?, nv?}; `in` points at a container's k (one level deep) ---------- */
+/* ---------- Meals: the rules (items, nutrition, adding foods) are in public/shared.js, the same code the app runs ---------- */
 
-const isDrink = (it, mine) => defOf(it, mine).form === 'drink';
-function canHold(it, mine) {
-  if (it.in != null || isDrink(it, mine)) return null;
-  const f = defOf(it, mine);
-  if (HOLD_BY_TF[f.id]) return HOLD_BY_TF[f.id][it.tf || ''] || null;
-  return f.holds || null;
-}
-const nextK = (m) => Math.max(0, ...m.items.map((i) => i.k || 0)) + 1;
-/* Labels only name mystery items (typed in the app); everything else always shows its standard name. */
-const itemName = (it, f) => (it.id === 'mystery' && it.label) || (it.tf && TF[it.tf] ? TF[it.tf].l + ' ' + f.name.toLowerCase() : f.name);
-
-function nutOf(items, mine) {
-  const o = { kcal: 0, p: 0, f: 0, c: 0, gs: {} };
-  for (const it of items) {
-    const f0 = defOf(it, mine), f = it.nv ? { ...f0, ...it.nv } : f0, a = (!it.nv && it.tf && TF[it.tf] && TF[it.tf].add) || {};
-    o.kcal += (f.kcal + (a.kcal || 0)) * it.q; o.p += f.p * it.q; o.f += (f.f + (a.f || 0)) * it.q; o.c += f.c * it.q;
-    for (const k in f.gs) o.gs[k] = (o.gs[k] || 0) + f.gs[k] * it.q;
-  }
-  return o;
-}
 const totals = (n) => ({ kcal: Math.round(n.kcal), protein: r1(n.p), fat: r1(n.f), carbs: r1(n.c), food_groups: Object.fromEntries(Object.entries(n.gs).map(([k, v]) => [k, r1(v)])) });
 
-function describeMeal(m, mine) {
+function describeMeal(m, ctx) {
   const items = m.items.map((it) => {
-    const f = defOf(it, mine), o = { item: it.k, food: it.id, name: itemName(it, f), servings: it.q };
+    const o = { item: it.k, food: it.id, name: itemName(it, ctx), servings: it.q };
     if (it.tf) o.preparation = it.tf;
     if (it.in != null) o.in_item = it.in;
     const kids = m.items.filter((x) => x.in === it.k).map((x) => x.k);
     if (kids.length) o.holds_items = kids;
-    else if (canHold(it, mine)) o.can_hold = true;
+    else if (canHold(it, ctx)) o.can_hold = true;
     if (it.nv) o.custom_nutrition = true;
     return o;
   });
-  return { eaten: !!m.eaten, items, totals: totals(nutOf(m.items, mine)) };
+  return { eaten: !!m.eaten, items, totals: totals(nutOf(m.items, ctx)) };
 }
 
 const blankMeal = () => ({ items: [], eaten: false });
 async function loadDay(env, me, date) {
   if (!DATE_RE.test(date || '')) throw new ToolError('Dates look like 2026-01-31 (the person’s local date).');
-  const row = await env.DB.prepare('SELECT data FROM days WHERE user_id = ? AND date = ?').bind(me.id, date).first();
-  const d = row ? JSON.parse(row.data) : {};
+  const d = (await readDays(env, me.id, date, date))[date] || {};
   for (const s of SLOTS) if (!d[s]) d[s] = blankMeal();
   return d;
 }
-async function saveDay(env, me, date, d) {
-  if (!validDay(d)) throw new ToolError(`A meal can hold at most ${MAX_ITEMS} items.`);
-  if (emptyDay(d)) await env.DB.prepare('DELETE FROM days WHERE user_id = ? AND date = ?').bind(me.id, date).run();
-  else await env.DB.prepare('INSERT INTO days (user_id, date, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, date) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at')
-    .bind(me.id, date, JSON.stringify(d), now()).run();
+/* Changes a day the way the app does: read, change, write back only if nobody wrote it in between. */
+async function editDay(env, me, date, fn) {
+  if (!DATE_RE.test(date || '')) throw new ToolError('Dates look like 2026-01-31 (the person’s local date).');
+  try { return (await changeDay(env, me.id, date, fn)).day; }
+  catch (e) { if (e instanceof RuleError || e instanceof ItemError) throw new ToolError(e.message); throw e; }
 }
-const planned = (d) => ['breakfast', 'lunch', 'dinner'].every((s) => d[s] && d[s].items.length);
-const complete = (d) => planned(d) && SLOTS.every((s) => !d[s] || !d[s].items.length || d[s].eaten);
-function describeDay(date, d, mine, allGoals) {
+const complete = foodDone;
+function describeDay(date, d, ctx, allGoals) {
   const goals = goalsAt(allGoals, date); // sleep and exercise goals as they were on that date
   const meals = {};
   const all = [], eaten = [];
   for (const s of SLOTS) {
     const m = d[s] || blankMeal();
-    meals[s] = describeMeal(m, mine);
+    meals[s] = describeMeal(m, ctx);
     all.push(...m.items); if (m.eaten) eaten.push(...m.items);
   }
   return {
     date, meals,
-    totals: totals(nutOf(all, mine)),
-    eaten_totals: totals(nutOf(eaten, mine)),
+    totals: totals(nutOf(all, ctx)),
+    eaten_totals: totals(nutOf(eaten, ctx)),
     goals: { kcal: goals.kcal, protein: goals.p, bed_time: hhmm(goals.bed), wake_time: hhmm(goals.wake), sleep_hours: goals.sleep, exercise_minutes: goals.move, food_groups: GROUP_TARGETS },
     fully_planned: planned(d), complete: complete(d), rest_day: !!d.rest,
     sleep: sleepOut(d, goals), exercise: exerciseOut(d, goals),
@@ -165,46 +141,27 @@ function servings(q) {
   return Math.max(0.5, Math.round(n * 2) / 2);
 }
 
-function addItem(m, f, q, tf, into) {
-  if (f.form === 'drink') into = null;
-  const same = f.id !== 'mystery' && m.items.find((it) => it.id === f.id && (it.tf || null) === tf && (it.in ?? null) === into && !it.nv);
-  if (same) { same.q += q; return same; }
-  const it = { k: nextK(m), id: f.id, q, tf };
-  if (into != null) it.in = into;
-  if (f.custom) it.cf = { name: f.name, g: f.g, serv: f.serv, kcal: f.kcal, p: f.p, f: f.f, c: f.c, icon: f.icon };
-  m.items.push(it);
-  return it;
-}
-function addEntries(m, entries, mine, into = null) {
+function addEntries(m, entries, ctx, mine, into = null) {
   for (const e of entries) {
     const f = findFood(mine, e.food), tf = checkPrep(f, e.preparation);
     let host = into;
     if (e.into != null && into == null) {
       const h = itemOf(m, e.into);
-      if (!canHold(h, mine)) throw new ToolError(`Item ${h.k} (${itemName(h, defOf(h, mine))}) can’t hold other foods.`);
+      if (!canHold(h, ctx)) throw new ToolError(`Item ${h.k} (${itemName(h, ctx)}) can’t hold other foods.`);
       host = h.k;
     }
-    const it = addItem(m, f, servings(e.servings), tf, host);
+    const it = addItem(m, { id: f.id, q: servings(e.servings), tf, into: host, cf: f.custom ? cfOf(f) : undefined }, ctx);
     if (Array.isArray(e.contents) && e.contents.length) {
       if (into != null) throw new ToolError('Containers go one level deep: foods inside a container can’t hold more foods.');
-      if (!canHold(it, mine)) throw new ToolError(`${itemName(it, f)} can’t hold other foods. Add them to the meal on their own instead.`);
-      addEntries(m, e.contents, mine, it.k);
+      if (!canHold(it, ctx)) throw new ToolError(`${itemName(it, ctx)} can’t hold other foods. Add them to the meal on their own instead.`);
+      addEntries(m, e.contents, ctx, mine, it.k);
     }
   }
   if (m.items.length > MAX_ITEMS) throw new ToolError(`A meal can hold at most ${MAX_ITEMS} items.`);
 }
-function copyItems(src, target) {
-  const map = {};
-  [...src.items].sort((a, b) => (a.in != null) - (b.in != null)).forEach((it) => {
-    const into = it.in != null ? map[it.in] ?? null : null;
-    const same = it.id !== 'mystery' && !it.nv && target.items.find((x) => x.id === it.id && (x.tf || null) === (it.tf || null) && !x.nv && (x.in ?? null) === into);
-    if (same) { same.q += it.q; map[it.k] = same.k; return; }
-    const t = { k: nextK(target), id: it.id, q: it.q, tf: it.tf || null };
-    for (const key of ['cf', 'nv']) if (it[key]) t[key] = it[key];
-    if (it.id === 'mystery' && it.label) t.label = it.label;
-    if (into != null) t.in = into;
-    target.items.push(t); map[it.k] = t.k;
-  });
+/* Copies another meal's items into this one, as the foods are now (the meal is being eaten again). */
+function copyItems(src, target, ctx) {
+  mergeItems(target, src.items, src.items.map(() => newK(target)), ctx);
   if (target.items.length > MAX_ITEMS) throw new ToolError(`A meal can hold at most ${MAX_ITEMS} items.`);
 }
 
@@ -239,7 +196,7 @@ const TOOLS = [
   { name: 'add_saved_meal', title: 'Add a saved meal', description: 'Add a saved meal to a day’s meal.', inputSchema: { type: 'object', properties: { saved_id: { type: 'integer' }, date: DATE, meal: MEAL }, required: ['saved_id', 'date', 'meal'] } },
   { name: 'create_my_food', title: 'Create one of my foods', description: 'Make a personal food that only this person can pick (it shows under My foods in the app; followers can see it in their meals). Nutrition is per serving. Use it when search_foods has nothing close. This never changes the shared catalog.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, group: { type: 'string', enum: ['fruit', 'veg', 'grain', 'protein', 'dairy', 'topping', 'drink', 'treat'] }, serving: { type: 'string', description: 'e.g. "1 bowl", "1 cup".' }, kcal: { type: 'number' }, protein: { type: 'number' }, fat: { type: 'number' }, carbs: { type: 'number' }, icon: { type: 'string', description: `Pixel icon: a catalog food id to borrow its look (e.g. "banana"), or a generic dish: ${ICON_DISHES.map((d) => d.split(':')[0]).join(', ')}. Default picks one by group.` } }, required: ['name', 'group', 'kcal', 'protein', 'fat', 'carbs'] } },
   { name: 'list_my_foods', title: 'List my foods', description: 'The person’s own foods (ids start with c_), with nutrition per serving.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
-  { name: 'update_my_food', title: 'Change one of my foods', description: 'Change one of the person’s own foods (id starts with c_). Only the fields you give change. Meals already logged keep the nutrition they were logged with.', inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'e.g. "c_12"' }, name: { type: 'string' }, group: { type: 'string', enum: ['fruit', 'veg', 'grain', 'protein', 'dairy', 'topping', 'drink', 'treat'] }, serving: { type: 'string', description: 'e.g. "1 bowl", "1 cup".' }, kcal: { type: 'number' }, protein: { type: 'number' }, fat: { type: 'number' }, carbs: { type: 'number' }, icon: { type: 'string', description: `Pixel icon: a catalog food id to borrow its look (e.g. "banana"), or a generic dish: ${ICON_DISHES.map((d) => d.split(':')[0]).join(', ')}. Default picks one by group.` } }, required: ['id'] } },
+  { name: 'update_my_food', title: 'Change one of my foods', description: 'Change one of the person’s own foods (id starts with c_). Only the fields you give change. Meals already logged keep the nutrition they were logged with, unless update_past_days is true.', inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'e.g. "c_12"' }, update_past_days: { type: 'boolean', description: 'Also change the food in every past day that has it (for fixing a typo). Default false: old days keep their numbers.' }, name: { type: 'string' }, group: { type: 'string', enum: ['fruit', 'veg', 'grain', 'protein', 'dairy', 'topping', 'drink', 'treat'] }, serving: { type: 'string', description: 'e.g. "1 bowl", "1 cup".' }, kcal: { type: 'number' }, protein: { type: 'number' }, fat: { type: 'number' }, carbs: { type: 'number' }, icon: { type: 'string', description: `Pixel icon: a catalog food id to borrow its look (e.g. "banana"), or a generic dish: ${ICON_DISHES.map((d) => d.split(':')[0]).join(', ')}. Default picks one by group.` } }, required: ['id'] } },
   { name: 'delete_my_food', title: 'Delete one of my foods', description: 'Delete one of the person’s own foods (id starts with c_). Meals that already have it still show it.', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }, annotations: { destructiveHint: true } },
   { name: 'log_sleep', title: 'Log sleep', description: 'Record a night’s sleep, filed under the date the person woke up. Best: give bed_time and wake_time (24-hour "HH:MM", e.g. "23:15" and "06:40"); hours follow from them. If they only know the length, give hours. Replaces what was there; hours 0 clears it. The sleep goal is a bedtime and wake-up time (set_goals, default 23:00 and 07:00). A night counts when they were in bed by the goal bedtime and slept about the goal length, each with 30 minutes of slack, and that builds the sleep streak.', inputSchema: { type: 'object', properties: { date: { ...DATE, description: 'The local date they woke up, YYYY-MM-DD.' }, bed_time: { type: 'string', description: 'When they went to bed, "HH:MM" 24-hour.' }, wake_time: { type: 'string', description: 'When they woke up, "HH:MM" 24-hour.' }, hours: { type: 'number', description: 'Hours slept, e.g. 7.5, when bed and wake times are not known. 0 clears the night.' } }, required: ['date'] } },
   { name: 'log_exercise', title: 'Log exercise', description: 'Record exercise for a day. Only the fields you give change, and they replace what was logged, so to add 15 minutes to a 20-minute walk send walk_minutes 35 (get_days shows what is there). Walking plus other minutes reaching the exercise goal (default 30) completes the day’s exercise, and so does a strength workout. Send 0 or false to clear a field.', inputSchema: { type: 'object', properties: { date: DATE, walk_minutes: { type: 'number', description: 'Total minutes walked that day.' }, other_minutes: { type: 'number', description: 'Total minutes of anything else active (bike, swim, hike, sport).' }, other_activity: { type: 'string', description: 'Name for the other activity, e.g. "bike".' }, strength: { type: 'boolean', description: 'Whether a strength workout was done.' } }, required: ['date'] } },
@@ -268,12 +225,14 @@ async function callTool(name, a, env, me, h) {
     try { return await adminTool(name, a, env); } catch (e) { if (e instanceof CatalogError) throw new ToolError(e.message); throw e; }
   }
   const mine = await loadMine(env, me);
+  const byId = new Map(mine.map((f) => [f.id, f]));
+  const ctx = { food: (id) => byId.get(id) || F[id] };
   const goals = goalsOf(me);
-  const dayOut = async (date) => describeDay(date, await loadDay(env, me, date), mine, goals);
+  const edit = (date, fn) => editDay(env, me, date, fn);
   switch (name) {
     case 'get_profile': {
       const st = JSON.parse(me.state);
-      const c = await env.DB.prepare('SELECT (SELECT COUNT(*) FROM follows WHERE follower_id = ?1) AS following, (SELECT COUNT(*) FROM follows WHERE followee_id = ?1) AS followers').bind(me.id).first();
+      const c = await env.DB.prepare('SELECT (SELECT COUNT(*) FROM follows WHERE follower_id = ?1) AS following, (SELECT COUNT(*) FROM follows WHERE followee_id = ?1 AND status = \'ok\') AS followers').bind(me.id).first();
       return { handle: me.handle, name: me.name, avatar_food: me.avatar, goals: { kcal: goals.kcal, protein: goals.p, bed_time: hhmm(goals.bed), wake_time: hhmm(goals.wake), sleep_hours: goals.sleep, exercise_minutes: goals.move, food_groups: GROUP_TARGETS }, best_streak: st.best || 0, best_streaks: { food: st.best || 0, sleep: st.bestSleep || 0, exercise: st.bestMove || 0, everything: st.bestAll || 0 }, rest_days: { food: st.tokens || 0, sleep: st.tokensSleep || 0, exercise: st.tokensMove || 0 }, comebacks: st.comebacks || 0, badges: st.badges || [], meals_visible_to: visOf(me), ...c, admin: !!me.is_admin, role: me.is_admin ? 'admin: can also change the shared food catalog and pixel art with the admin_ tools' : 'member: can log meals and make their own foods', app: 'https://food.io27.com' };
     }
     case 'search_foods':
@@ -283,74 +242,56 @@ async function callTool(name, a, env, me, h) {
       if (!DATE_RE.test(from || '') || !DATE_RE.test(to)) throw new ToolError('Dates look like 2026-01-31.');
       const span = (Date.parse(to) - Date.parse(from)) / 864e5;
       if (span < 0 || span > 30) throw new ToolError('Ask for up to 31 days at a time, with from before to.');
-      const { results } = await env.DB.prepare('SELECT date, data FROM days WHERE user_id = ? AND date >= ? AND date <= ? ORDER BY date').bind(me.id, from, to).all();
-      const days = results.map((r) => { const d = JSON.parse(r.data); for (const s of SLOTS) if (!d[s]) d[s] = blankMeal(); return describeDay(r.date, d, mine, goals); });
+      const stored = await readDays(env, me.id, from, to, { limit: 40 });
+      const days = Object.entries(stored).map(([date, d]) => { for (const s of SLOTS) if (!d[s]) d[s] = blankMeal(); return describeDay(date, d, ctx, goals); });
       return { days, note: days.length ? undefined : 'Nothing logged in that range.' };
     }
     case 'add_to_meal': {
-      const s = slotOf(a.meal), d = await loadDay(env, me, a.date);
+      const s = slotOf(a.meal);
       if (!Array.isArray(a.foods) || !a.foods.length) throw new ToolError('Give at least one food.');
-      addEntries(d[s], a.foods, mine);
-      await saveDay(env, me, a.date, d);
-      return { date: a.date, meal: s, ...describeMeal(d[s], mine) };
+      const d = await edit(a.date, (day) => addEntries(day[s], a.foods, ctx, mine));
+      return { date: a.date, meal: s, ...describeMeal(d[s], ctx) };
     }
     case 'update_item': {
-      const s = slotOf(a.meal), d = await loadDay(env, me, a.date), m = d[s], it = itemOf(m, a.item), f = defOf(it, mine);
-      if (a.servings != null) it.q = servings(a.servings);
-      if (a.preparation !== undefined) {
-        it.tf = checkPrep(f, a.preparation || null);
-        if (!canHold(it, mine)) m.items.forEach((x) => { if (x.in === it.k) delete x.in; });
-      }
-      if (a.into !== undefined) {
-        if (!a.into) delete it.in;
-        else {
-          const host = itemOf(m, a.into);
-          if (host === it) throw new ToolError('An item can’t go inside itself.');
-          if (m.items.some((x) => x.in === it.k)) throw new ToolError('That item holds other foods, so it can’t go in a container.');
-          if (isDrink(it, mine)) throw new ToolError('Drinks stay on their own.');
-          if (!canHold(host, mine)) throw new ToolError(`Item ${host.k} can’t hold other foods.`);
-          it.in = host.k;
-        }
-      }
-      await saveDay(env, me, a.date, d);
-      return { date: a.date, meal: s, ...describeMeal(m, mine) };
+      const s = slotOf(a.meal);
+      const d = await edit(a.date, (day) => {
+        const m = day[s], it = itemOf(m, a.item);
+        if (a.servings != null) it.q = servings(a.servings);
+        if (a.preparation !== undefined) applyOp(day, { t: 'tf', slot: s, k: it.k, tf: checkPrep(foodOf(it, ctx), a.preparation || null) }, ctx);
+        if (a.into !== undefined) applyOp(day, { t: 'puton', slot: s, k: it.k, into: a.into ? Number(a.into) : null }, ctx);
+      });
+      return { date: a.date, meal: s, ...describeMeal(d[s], ctx) };
     }
     case 'remove_item': {
-      const s = slotOf(a.meal), d = await loadDay(env, me, a.date), m = d[s], it = itemOf(m, a.item);
-      m.items = m.items.filter((x) => x !== it && !(a.with_contents && x.in === it.k));
-      m.items.forEach((x) => { if (x.in === it.k) delete x.in; });
-      if (!m.items.length) m.eaten = false;
-      await saveDay(env, me, a.date, d);
-      return { date: a.date, meal: s, ...describeMeal(m, mine) };
+      const s = slotOf(a.meal);
+      const d = await edit(a.date, (day) => { const it = itemOf(day[s], a.item); applyOp(day, { t: 'rm', slot: s, k: it.k, contents: !!a.with_contents }, ctx); });
+      return { date: a.date, meal: s, ...describeMeal(d[s], ctx) };
     }
     case 'clear_meal': {
-      const s = slotOf(a.meal), d = await loadDay(env, me, a.date);
-      d[s] = blankMeal();
-      await saveDay(env, me, a.date, d);
+      const s = slotOf(a.meal);
+      await edit(a.date, (day) => { day[s] = blankMeal(); });
       return { date: a.date, meal: s, cleared: true };
     }
     case 'set_eaten': {
-      const d = await loadDay(env, me, a.date);
-      const slots = a.meal === 'all' ? SLOTS.filter((s) => d[s].items.length) : [slotOf(a.meal)];
-      for (const s of slots) {
-        if (!d[s].items.length && a.eaten) throw new ToolError(`${s} has nothing in it yet.`);
-        d[s].eaten = !!a.eaten;
-      }
-      await saveDay(env, me, a.date, d);
-      return describeDay(a.date, d, mine, goals);
+      const d = await edit(a.date, (day) => {
+        const slots = a.meal === 'all' ? SLOTS.filter((s) => day[s].items.length) : [slotOf(a.meal)];
+        for (const s of slots) {
+          if (!day[s].items.length && a.eaten) throw new ToolError(`${s} has nothing in it yet.`);
+          day[s].eaten = !!a.eaten;
+        }
+      });
+      return describeDay(a.date, d, ctx, goals);
     }
     case 'copy_meal': {
       const src = (await loadDay(env, me, a.from_date))[slotOf(a.from_meal)];
       if (!src.items.length) throw new ToolError('That meal is empty.');
-      const d = await loadDay(env, me, a.to_date), s = slotOf(a.to_meal);
-      if (a.replace) d[s] = blankMeal();
-      copyItems(src, d[s]);
-      await saveDay(env, me, a.to_date, d);
-      return { date: a.to_date, meal: s, ...describeMeal(d[s], mine) };
+      const s = slotOf(a.to_meal);
+      const d = await edit(a.to_date, (day) => { if (a.replace) day[s] = blankMeal(); copyItems(src, day[s], ctx); });
+      return { date: a.to_date, meal: s, ...describeMeal(d[s], ctx) };
     }
     case 'list_saved_meals': {
       const { results } = await env.DB.prepare('SELECT id, name, data FROM saved WHERE user_id = ? ORDER BY created_at DESC LIMIT 100').bind(me.id).all();
-      return { saved: results.map((r) => { const m = JSON.parse(r.data); return { saved_id: r.id, name: r.name, ...describeMeal({ items: m.items }, mine), eaten: undefined }; }) };
+      return { saved: results.map((r) => { const m = JSON.parse(r.data); return { saved_id: r.id, name: r.name, ...describeMeal({ items: m.items }, ctx), eaten: undefined }; }) };
     }
     case 'save_meal': {
       const m = (await loadDay(env, me, a.date))[slotOf(a.meal)];
@@ -362,10 +303,9 @@ async function callTool(name, a, env, me, h) {
     case 'add_saved_meal': {
       const row = await env.DB.prepare('SELECT data FROM saved WHERE id = ? AND user_id = ?').bind(Number(a.saved_id), me.id).first();
       if (!row) throw new ToolError('No saved meal has that id. Use list_saved_meals.');
-      const d = await loadDay(env, me, a.date), s = slotOf(a.meal);
-      copyItems(JSON.parse(row.data), d[s]);
-      await saveDay(env, me, a.date, d);
-      return { date: a.date, meal: s, ...describeMeal(d[s], mine) };
+      const s = slotOf(a.meal), saved = JSON.parse(row.data);
+      const d = await edit(a.date, (day) => copyItems(saved, day[s], ctx));
+      return { date: a.date, meal: s, ...describeMeal(d[s], ctx) };
     }
     case 'create_my_food': {
       let food;
@@ -374,7 +314,7 @@ async function callTool(name, a, env, me, h) {
       const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM custom_foods WHERE user_id = ?').bind(me.id).first();
       if (n.n >= 300) throw new ToolError('The person has 300 foods already. They can delete some in the app.');
       const r = await env.DB.prepare('INSERT INTO custom_foods (user_id, data, created_at, updated_at) VALUES (?, ?, ?, ?)').bind(me.id, JSON.stringify(food), now(), now()).run();
-      return { created: foodSummary(customDef('c_' + r.meta.last_row_id, food)) };
+      return { created: foodSummary(customFood('c_' + r.meta.last_row_id, food)) };
     }
     case 'list_my_foods':
       return { foods: mine.map(foodSummary), note: mine.length ? undefined : 'No foods of their own yet.' };
@@ -392,10 +332,10 @@ async function callTool(name, a, env, me, h) {
       try { food = cleanFood({ name: a.name ?? d.name, g: a.group ?? d.g, serv: a.serving ?? d.serv, kcal: a.kcal ?? d.kcal, p: a.protein ?? d.p, f: a.fat ?? d.f, c: a.carbs ?? d.c, icon: a.icon !== undefined ? iconFor(a.icon, a.group ?? d.g) : d.icon }); }
       catch (e) { throw new ToolError(e.message); }
       await env.DB.prepare('UPDATE custom_foods SET data = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(JSON.stringify(food), now(), Number(m[1]), me.id).run();
-      return { updated: foodSummary(customDef(a.id, food)) };
+      const days_updated = a.update_past_days === true ? await updatePastDays(env, me.id, Number(m[1]), food) : 0;
+      return { updated: foodSummary(customFood(a.id, food)), days_updated };
     }
     case 'log_sleep': {
-      const d = await loadDay(env, me, a.date);
       let sl;
       if (a.bed_time != null || a.wake_time != null) {
         const bed = parseTime(a.bed_time), wake = parseTime(a.wake_time);
@@ -408,39 +348,32 @@ async function callTool(name, a, env, me, h) {
         if (a.hours == null || !Number.isFinite(h) || h < 0 || h > 16) throw new ToolError('Give bed_time and wake_time, or hours between 0 and 16 (0 clears the night).');
         sl = cleanSleep({ h });
       }
-      if (sl) d.sleep = sl; else delete d.sleep;
-      await saveDay(env, me, a.date, d);
+      const d = await edit(a.date, (day) => applyOp(day, { t: 'sleep', v: sl }, ctx));
       const gd = goalsAt(goals, a.date);
       return { date: a.date, sleep: sleepOut(d, gd), everything_complete: complete(d) && sleepDone(d, gd) && moveDone(d, gd) };
     }
     case 'log_exercise': {
-      const d = await loadDay(env, me, a.date), mv = { ...(d.move || {}) };
       const minutes = (v, what) => { const n = Number(v); if (v === null || !Number.isFinite(n) || n < 0 || n > 600) throw new ToolError(`${what} is between 0 and 600 minutes.`); return n; };
-      let any = false;
-      if (a.walk_minutes !== undefined) { mv.walk = minutes(a.walk_minutes, 'Walking'); any = true; }
-      if (a.other_minutes !== undefined) { mv.other = minutes(a.other_minutes, 'Other activity'); any = true; }
-      if (a.other_activity !== undefined) { mv.what = a.other_activity; any = true; }
-      if (a.strength !== undefined) { mv.lift = a.strength === true; any = true; }
-      if (!any) throw new ToolError('Give at least one of walk_minutes, other_minutes, other_activity or strength.');
-      const clean = cleanMove(mv);
-      if (clean) d.move = clean; else delete d.move;
-      await saveDay(env, me, a.date, d);
+      if (a.walk_minutes === undefined && a.other_minutes === undefined && a.other_activity === undefined && a.strength === undefined) throw new ToolError('Give at least one of walk_minutes, other_minutes, other_activity or strength.');
+      const d = await edit(a.date, (day) => {
+        const mv = { ...(day.move || {}) };
+        if (a.walk_minutes !== undefined) mv.walk = minutes(a.walk_minutes, 'Walking');
+        if (a.other_minutes !== undefined) mv.other = minutes(a.other_minutes, 'Other activity');
+        if (a.other_activity !== undefined) mv.what = a.other_activity;
+        if (a.strength !== undefined) mv.lift = a.strength === true;
+        applyOp(day, { t: 'move', v: mv }, ctx);
+      });
       const gd = goalsAt(goals, a.date);
       return { date: a.date, exercise: exerciseOut(d, gd), everything_complete: complete(d) && sleepDone(d, gd) && moveDone(d, gd) };
     }
     case 'get_streaks': {
       const today = a.today;
       if (!DATE_RE.test(today || '') || Number.isNaN(Date.parse(today + 'T12:00:00Z'))) throw new ToolError('today looks like 2026-01-31.');
-      const { results } = await env.DB.prepare('SELECT date, data FROM days WHERE user_id = ? AND date >= ? AND date <= ?').bind(me.id, addDays(today, -70), today).all();
-      const days = {};
-      for (const r of results) days[r.date] = JSON.parse(r.data);
-      const st = JSON.parse(me.state), best = { food: st.best, sleep: st.bestSleep, move: st.bestMove, all: st.bestAll };
+      // The same code the app uses: counts from the full history, and spends or earns rest days the same way.
+      const { status } = await settle(env, me, today);
       const name = { food: 'food', sleep: 'sleep', move: 'exercise', all: 'everything' }, out = {};
-      for (const k of KINDS) {
-        const current = streakOf(days, k, goals, today);
-        out[name[k]] = { current, best: Math.max(current, best[k] || 0), done_today: doneFor(k, days[today], goalsAt(goals, today)) };
-      }
-      return { today, streaks: out, goals: { bed_time: hhmm(goals.bed), wake_time: hhmm(goals.wake), sleep_hours: goals.sleep, exercise_minutes: goals.move }, rest_days: { food: st.tokens || 0, sleep: st.tokensSleep || 0, exercise: st.tokensMove || 0 }, note: 'Streaks count complete days in a row, looking back up to 70 days. A rest day keeps one streak going without adding to it. Each streak has its own rest days (up to 2): food earns one by planning a day ahead, sleep and exercise earn one at every 14-day streak.' };
+      for (const k of ['food', 'sleep', 'move', 'all']) out[name[k]] = { current: status.streaks[k].current, best: status.best[k], done_today: status.streaks[k].done };
+      return { today, streaks: out, goals: { bed_time: hhmm(goals.bed), wake_time: hhmm(goals.wake), sleep_hours: goals.sleep, exercise_minutes: goals.move }, rest_days: { food: status.tokens.food, sleep: status.tokens.sleep, exercise: status.tokens.move }, note: 'Streaks count complete days in a row, looking back through the whole history. A rest day keeps one streak going and covers one missed day. Each streak has its own rest days (up to 2): food earns one by planning a day ahead, sleep and exercise earn one at every 14-day streak.' };
     }
     case 'set_goals': {
       const range = { kcal: [1000, 6000], protein: [20, 400], exercise_minutes: [5, 300] };
@@ -457,7 +390,7 @@ async function callTool(name, a, env, me, h) {
       const data = await (await h.feed(env, me)).json();
       return {
         following: data.following,
-        meals: data.items.map((x) => ({ handle: x.handle, name: x.name, date: x.date, meal: x.slot, eaten: x.eaten, cheers: x.cheers, you_cheered: x.cheered, foods: describeMeal(x.m, mine).items.map((i) => (i.servings !== 1 ? i.servings + '× ' : '') + i.name + (i.in_item ? ` (in item ${i.in_item})` : '')) })),
+        meals: data.items.map((x) => ({ handle: x.handle, name: x.name, date: x.date, meal: x.slot, eaten: x.eaten, cheers: x.cheers, you_cheered: x.cheered, foods: describeMeal(x.m, ctx).items.map((i) => (i.servings !== 1 ? i.servings + '× ' : '') + i.name + (i.in_item ? ` (in item ${i.in_item})` : '')) })),
       };
     }
     case 'cheer_meal': {
@@ -481,9 +414,9 @@ const ADMIN_TOOLS = [
   { name: 'admin_get_sprite', title: 'Get a sprite', description: 'Admin only, shared catalog. The text grid of a sprite and a picture of it. With colors (e.g. "fruit:rR") the picture shows a template filled in. Use it to study the house style before drawing.', inputSchema: { type: 'object', properties: { sprite: { type: 'string', description: 'Sprite name, optionally with :colors.' } }, required: ['sprite'] }, annotations: { readOnlyHint: true } },
   { name: 'admin_list_sprites', title: 'List sprites', description: 'Admin only, shared catalog. Every sprite name, marking templates (which take colors) and which foods use each.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
   { name: 'admin_draw_sprite', title: 'Draw a sprite', description: `Admin only, shared catalog. Create or redraw a sprite in the shared catalog, live for everyone (no redeploy). Returns a picture so you can check it. Set save to false to only preview. ${SPRITE_RULES}`, inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'Lowercase name, e.g. "wing". Reusing a built-in name redraws it.' }, grid: { type: 'string', description: 'The rows, separated by newlines.' }, preview_colors: { type: 'string', description: 'For templates: colors to fill 1/2/3 in the preview, e.g. "oO".' }, save: { type: 'boolean', description: 'Default true.' } }, required: ['name', 'grid'] } },
-  { name: 'admin_reset_sprite', title: 'Reset a sprite', description: 'Admin only, shared catalog. Undo admin changes to a sprite: built-in sprites go back to how they shipped; added sprites are deleted (only when no food uses them).', inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] }, annotations: { destructiveHint: true } },
-  { name: 'admin_save_catalog_food', title: 'Add or change a catalog food', description: `Admin only, shared catalog. Add a food to the shared catalog that every user picks from, or change one (only the fields you give change). Live for everyone at once. For a food just for this person, use create_my_food instead. Nutrition is per serving; use real reference values (e.g. USDA). food_groups counts servings toward the daily targets (fruit 2, veg 3, grain 6, protein 5, dairy 3). sprite is a sprite name with optional colors ("wing:oO"); without one the food uses the sprite named like its id. form "bowl" foods are drawn as a bowl with fill colors and hold other foods. holds lets a food hold others: ${SHAPES.join(', ')}. preparations from: ${Object.keys(TF).join(', ')}. col is the food's 2-3 main palette letters (used for chopped/mashed looks).`, inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'Lowercase id, e.g. "chicken_wings".' }, name: { type: 'string' }, group: { type: 'string', enum: ['fruit', 'veg', 'grain', 'protein', 'dairy', 'topping', 'drink', 'treat'] }, serving: { type: 'string' }, kcal: { type: 'number' }, protein: { type: 'number' }, fat: { type: 'number' }, carbs: { type: 'number' }, food_groups: { type: 'object' }, sprite: { type: 'string' }, col: { type: 'string' }, form: { type: 'string', enum: ['piece', 'drink', 'bowl'] }, holds: { type: 'string' }, fill: { type: 'array', items: { type: 'string' } }, preparations: { type: 'array', items: { type: 'string' } }, v: { type: 'object', description: 'Optional sprite per preparation, e.g. {"sliced": "banana_coins"}.' } }, required: ['id'] } },
-  { name: 'admin_delete_catalog_food', title: 'Delete a catalog food', description: 'Admin only, shared catalog. mode "delete" (default) removes a food from the shared catalog for everyone: it leaves the lists and search, and meals that already have it still show it. mode "reset" undoes admin changes instead: a built-in food goes back to how it shipped (and comes back if it was deleted); an added food is removed. For the person’s own foods use delete_my_food.', inputSchema: { type: 'object', properties: { id: { type: 'string' }, mode: { type: 'string', enum: ['delete', 'reset'] } }, required: ['id'] }, annotations: { destructiveHint: true } },
+  { name: 'admin_reset_sprite', title: 'Reset a sprite', description: 'Admin only, shared catalog. Undo the last change to a sprite: it goes back to the drawing it had before (if it had one).', inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] }, annotations: { destructiveHint: true } },
+  { name: 'admin_save_catalog_food', title: 'Add or change a catalog food', description: `Admin only, shared catalog. Add a food to the shared catalog that every user picks from, or change one (only the fields you give change). Live for everyone at once. For a food just for this person, use create_my_food instead. Nutrition is per serving; use real reference values (e.g. USDA). food_groups counts servings toward the daily targets (fruit 2, veg 3, grain 6, protein 5, dairy 3). sprite is a sprite name with optional colors ("wing:oO"); without one the food uses the sprite named like its id. form "bowl" foods are drawn as a bowl with fill colors and hold other foods. holds lets a food hold others: ${SHAPES.join(', ')}. preparations from: ${Object.keys(TF).join(', ')}. col is the food's 2-3 main palette letters (used for chopped/mashed looks).`, inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'Lowercase id, e.g. "chicken_wings".' }, name: { type: 'string' }, group: { type: 'string', enum: ['fruit', 'veg', 'grain', 'protein', 'dairy', 'topping', 'drink', 'treat'] }, serving: { type: 'string' }, kcal: { type: 'number' }, protein: { type: 'number' }, fat: { type: 'number' }, carbs: { type: 'number' }, food_groups: { type: 'object' }, sprite: { type: 'string' }, col: { type: 'string' }, smooth: { type: 'boolean', description: 'A smooth food (soup, yogurt) is drawn as a mound, not a lumpy pile, when it sits on other foods.' }, starter: { type: 'integer', description: 'Place in the starter list new people see under Recent (1 is first). 0 leaves it out.' }, avatar: { type: 'integer', description: 'Place in the list of foods people can pick as their avatar (1 is first). 0 leaves it out.' }, hbt: { type: 'object', description: 'For foods that hold others only when prepared a certain way: shape by preparation, e.g. {"fried": "fried", "scrambled": "blob"}. Use "" for plain.' }, form: { type: 'string', enum: ['piece', 'drink', 'bowl'] }, holds: { type: 'string' }, fill: { type: 'array', items: { type: 'string' } }, preparations: { type: 'array', items: { type: 'string' } }, v: { type: 'object', description: 'Optional sprite per preparation, e.g. {"sliced": "banana_coins"}.' } }, required: ['id'] } },
+  { name: 'admin_delete_catalog_food', title: 'Delete a catalog food', description: 'Admin only, shared catalog. mode "delete" (default) removes a food from the shared catalog for everyone: it leaves the lists and search, and meals that already have it still show it. mode "reset" undoes the food’s last change instead (a deleted food comes back; a food that was just added is taken out). For the person’s own foods use delete_my_food.', inputSchema: { type: 'object', properties: { id: { type: 'string' }, mode: { type: 'string', enum: ['delete', 'reset'] } }, required: ['id'] }, annotations: { destructiveHint: true } },
 ];
 
 async function adminTool(name, a, env) {

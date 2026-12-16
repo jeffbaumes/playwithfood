@@ -14,18 +14,6 @@
       "port": 8765
     },
     {
-      "name": "icons",
-      "runtimeExecutable": "python3",
-      "runtimeArgs": [
-        "-m",
-        "http.server",
-        "8766",
-        "--directory",
-        "/tmp/claude-1000/-home-jeff--claude-spares-spare-vp1tda/2ff2b6e3-5aa2-4acd-81f7-0b8ced5b1425/scratchpad"
-      ],
-      "port": 8766
-    },
-    {
       "name": "dev",
       "runtimeExecutable": "npm",
       "runtimeArgs": [

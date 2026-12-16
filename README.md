@@ -2,14 +2,17 @@
 
 A cozy pixel-art food tracker, live at https://food.io27.com, hosted on flint (self-hosted Workers and D1).
 
-- `public/` — the app: `index.html` (shell and styles), `sprites.js` (pixel art, the food catalog, meal drawing), `app.js` (screens and API calls)
+- `public/` — the app: `index.html` (shell and styles), `sprites.js` (pixel art and meal drawing; foods come from the database), `shared.js` (the rules the server also runs), `boot.js` (loads it all), `app.js` (screens and API calls)
 - `src/worker.js` — the API, a Workers-style fetch handler run by flint: sign-in, days, saved meals, custom foods, follows, cheers
 - `src/mcp.js` — the MCP server at `/mcp`, so AI apps can read and change meals
 - `src/oauth.js` — OAuth 2.1 for the MCP server (dynamic client registration, PKCE, refresh tokens)
 - `src/catalogdb.js` — catalog changes stored in D1 (foods and pixel art), their validation, and PNG previews
 - `public/manifest.json`, `public/sw-src.js` and the icons — the installable app (PWA); see below
 - `src/lib.js` — helpers shared by the API, OAuth and MCP
-- `src/catalog.js` — generated from `public/sprites.js` by `scripts/gen-catalog.mjs`; don't edit it by hand
+- `src/days.js` and `src/progress.js` — saving days from small changes, and working out streaks, rest days and badges on the server
+- `src/account.js` — sign-in limits, follower approval and blocking, password change, data export, account deletion, tidying old rows
+- `test/` — run with `npm test`; the tests run the real Worker against an in-memory SQLite
+- `scripts/export-catalog.mjs` — saves the live catalog to a JSON file for git
 - `migrations/` — D1 schema
 - `concept/` — the original clickable concept
 
@@ -28,17 +31,24 @@ The exercise goal defaults to 30 minutes (a strength workout also counts).
 
 Changing a goal never rewrites the past. Each change to the bedtime, wake-up time or exercise goal is recorded in `goals.hist`
 (`{from, bed, wake, move}`, oldest first, the first entry being the goal before the first change). A day is judged by the entry in force on
-its date (`goalsAt` in `src/lib.js`, mirrored in `public/app.js`), and a change counts from the local date it was made.
+its date (`goalsAt` in `public/shared.js`, which both the browser and the Worker import), and a change counts from the local date it was made.
 The app sends that date as `goalsFrom`; the MCP `set_goals` takes an optional `today`.
 
 Rest days are per streak (`rest`, `restSleep` and `restMove` on a day; `tokens`, `tokensSleep` and `tokensMove` in the user's state).
 Food earns one by planning a day ahead; sleep and exercise earn one at every 14-day streak. Each pool holds up to 2.
-A missed day spends one from that streak's pool, if the streak was going. Everything skips a day only when every part is done or covered.
+A missed day spends one from that streak's pool, if the streak was going, and one rest day covers one missed day. Everything skips a day only when every part is done or covered.
+The server owns all of this: `POST /api/days/:date/changes` and `POST /api/settle` return the streaks, rest days, best streaks and badges, counted from the full history, and `PUT /api/me` ignores them.
+
+## Saving changes
+
+Each edit is a small op (`add`, `merge`, `qty`, `tf`, `puton`, `rm`, `eaten`, `clear`, `nv`, `sleep`, `move`) sent to `POST /api/days/:date/changes` with a change id, so a retry counts once, and the person's local date. The browser queues changes it couldn't send and retries them in order. The old `PUT /api/days/:date` still works for installed copies.
+Meals store a copy of each food's details (`fd`, or `cf` for your own foods), so editing a food later doesn't change past days unless you tick "also change past days".
 
 ## Changing foods and pixel art without a redeploy
 
-Admins (`users.is_admin = 1`) can change the shared catalog live. Changes are stored in D1 on top of the built-in
-catalog in `public/sprites.js`, and the app merges them in when it starts or comes back into view.
+Admins (`users.is_admin = 1`) can change the shared catalog live. The whole catalog lives in D1 (the built-in foods and
+sprites came in with migration 0005). The app loads it when it starts and keeps the last copy for when it is offline.
+Admin changes keep a history (`catalog_history`): "reset" undoes the last change, and delete only hides a food.
 
 There are two kinds of foods:
 
@@ -53,7 +63,7 @@ There are two kinds of foods:
 `get_profile` (MCP) and `GET /api/me` say whether you're an admin. Admin tools only appear for admins and reply with a picture of the sprite.
 - Over HTTP, signed in: `PUT /api/catalog/sprites/:name` `{grid}`, `PUT /api/catalog/foods/:id` (only the fields you send change),
   `DELETE /api/catalog/foods/:id?mode=delete|reset`, `DELETE /api/catalog/sprites/:name`, `GET /api/catalog/preview/:sprite.png`.
-- `GET /api/catalog` (public) returns the current changes.
+- `GET /api/catalog` (public) returns the whole catalog, with a version that only goes up.
 
 To make someone an admin:
 
@@ -74,7 +84,8 @@ The service worker is network-first and never touches `/api`, `/mcp` or `/oauth`
 ## Deploy
 
 ```sh
-npm run deploy   # regenerates src/catalog.js, then flint deploy (which also applies new migrations)
+npm test
+npm run deploy   # flint deploy, which also applies new migrations
 ```
 
 Configuration lives in `flint.config.ts` (worker, D1 binding, food.io27.com). The worker also answers at https://playwithfood.flintapp.anb.codes.

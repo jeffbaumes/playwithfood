@@ -4,9 +4,9 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "catalog": "node scripts/gen-catalog.mjs",
-    "dev": "node scripts/gen-catalog.mjs && flint dev",
-    "deploy": "node scripts/gen-catalog.mjs && flint deploy"
+    "test": "node --test test/*.test.js",
+    "dev": "flint dev",
+    "deploy": "flint deploy"
   },
   "devDependencies": {
     "@anbcodes/flint": "https://flint.anb.codes/cli/flint.tgz"

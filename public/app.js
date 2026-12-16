@@ -1,11 +1,10 @@
-/* Play With Food: the app. Talks to /api/* (see src/worker.js). Drawing and the food catalog live in sprites.js. */
+/* Play With Food: the app. Talks to /api/* (see src/worker.js). Drawing is in sprites.js; the rules (streaks, meals, nutrition) are in shared.js, the same code the server runs. */
 (() => {
 const $ = id => document.getElementById(id);
-const AVATAR_CHOICES = ['apple','strawberry','avocado','carrot','broccoli','blueberries','banana','pear','cherries','pineapple','watermelon','kiwi','egg','salmon','peas','corn','mushroom','lemon','green_apple','peach'];
 
 /* ---------- API ---------- */
 async function api(path, opt={}){
-  const res = await fetch('/api'+path, { method: opt.method||'GET', headers: opt.body?{'content-type':'application/json'}:{}, body: opt.body?JSON.stringify(opt.body):undefined, credentials:'same-origin' });
+  const res = await fetch('/api'+path, { method: opt.method||'GET', headers: opt.body?{'content-type':'application/json'}:{}, body: opt.body?JSON.stringify(opt.body):undefined, credentials:'same-origin', keepalive: !!opt.keepalive });
   let data={}; try { data = await res.json(); } catch(e) {}
   if (!res.ok){ const err=new Error(data.error||'Something went wrong. Try again.'); err.status=res.status; throw err; }
   return data;
@@ -47,78 +46,116 @@ let APPS=null, appsLoading=false;
 async function loadApps(){ if (appsLoading) return; appsLoading=true; try { APPS=(await api('/apps')).apps; if (tab==='me' && $('sheet').hidden) render(); } catch(e){ APPS=[]; } finally { appsLoading=false; } }
 let ME=null, COUNTS={following:0,followers:0}, DAYS={}, SAVED=[], MINE=[], tab='today', sel=0, wk=0, FEED=null;
 /* Foods people make. In meals each one carries a copy of its definition (cf), so followers can draw it too. */
-const GS_FOR = {fruit:{fruit:1},veg:{veg:1},grain:{grain:1},protein:{protein:1},dairy:{dairy:1}};
-function makeFood(d, id){ return {id, name:d.name, g:d.g, serv:d.serv||'1 serving', kcal:+d.kcal||0, p:+d.p||0, f:+d.f||0, c:+d.c||0, gs:GS_FOR[d.g]||{}, tf:[], form:d.g==='drink'?'drink':'piece', col:'tT', spr:d.icon, custom:true}; }
+function makeFood(d, id){ return Rules.customFood(id, d); }
 const cfOf = d => ({name:d.name, g:d.g, serv:d.serv, kcal:d.kcal, p:d.p, f:d.f, c:d.c, icon:d.icon});
 function registerMine(d){ const id='c_'+d.id; F[id]=makeFood(d,id); delete SC[id+'|']; return id; }
-function learnFoods(...things){
-  const visit=m=>{ if (m && Array.isArray(m.items)) m.items.forEach(it=>{ if (!F[it.id]) F[it.id] = it.cf ? makeFood(it.cf, it.id) : {...F.mystery, id:it.id, name:'Unknown food'}; }); };
-  things.forEach(t=>{ if (!t) return; if (Array.isArray(t.items)) visit(t); else Object.values(t).forEach(v=>{ if (v && Array.isArray(v.items)) visit(v); else if (v && typeof v==='object') SLOTS.forEach(([s])=>visit(v[s])); else if (v && v.m) visit(v.m); }); });
-}
+/* Meals carry their own copy of any food people made (cf) and of catalog foods (fd), so there is nothing to look up for them. */
+const learnFoods = () => {};
 /* Your own stuff first: Recent, My foods, Saved, then the catalog groups. */
 const BCATS = [CATS[0], ['mine','My foods'], ...CATS.filter(c=>c[0]==='saved'), ...CATS.slice(1).filter(c=>c[0]!=='saved')];
-const blankMeal = () => ({items:[],eaten:false});
+const blankMeal = Rules.blankMeal;
 const blank = () => ({breakfast:blankMeal(),lunch:blankMeal(),dinner:blankMeal(),snacks:blankMeal()});
 function day(o){ const k=keyOf(o); if (!DAYS[k]) DAYS[k]=blank(); const d=DAYS[k]; SLOTS.forEach(([s])=>{ if (!d[s]) d[s]=blankMeal(); }); return d; }
 const peek = (days, k) => days[k] || null;
-const mealsOfD = d => d ? SLOTS.map(([s])=>d[s]||blankMeal()) : [];
-const plannedD = d => !!d && ['breakfast','lunch','dinner'].every(s=>d[s]&&d[s].items.length);
-const completeD = d => plannedD(d) && mealsOfD(d).every(m=>!m.items.length || m.eaten);
+const mealsOfD = Rules.mealsOf, plannedD = Rules.planned, completeD = Rules.foodDone;
 const isPlanned = o => plannedD(peek(DAYS,keyOf(o)));
 const isComplete = o => completeD(peek(DAYS,keyOf(o)));
 const isRest = o => !!(peek(DAYS,keyOf(o))||{}).rest;
-/* Sleep and exercise live in the day too: d.sleep={h} (hours slept the night before) and d.move={walk,other,what,lift}
-   (minutes walked, minutes of anything else, its name, strength workout done). The rules match src/lib.js. */
-/* Goals: bed and wake are minutes after midnight (default 11 pm to 7 am); the sleep goal in hours follows from them. */
-const GOALS0 = g => { const bed=g&&g.bed!=null?g.bed:1380, wake=g&&g.wake!=null?g.wake:420; return {bed, wake, sleep:((wake-bed+1440)%1440)/60, move:(g&&g.move)||30}; };
-/* Goal history, so changing a goal doesn't rewrite past days: ME.goals.hist is [{from,bed,wake,move}] (see src/lib.js). A day is judged by
-   the entry in force on its date; a change counts from the day it was made. goalsFor(o) = the goals for the day at offset o. */
-function goalsAt(goals, key){ let e=null; for (const x of (goals&&goals.hist)||[]){ if (x.from<=key) e=x; else break; } return GOALS0(e||goals); }
+/* Goals, what counts as done, and streaks are rules shared with the server (shared.js). Goal history means a change to the bedtime,
+   wake-up time or exercise goal counts from the day it was made; goalsFor(o) is the goals for the day at offset o. */
+const GOALS0 = Rules.normGoals, goalsAt = Rules.goalsAt, recordGoalChange = Rules.recordGoalChange;
 const goalsFor = o => goalsAt(ME.goals, keyOf(o));
-function recordGoalChange(goals, before, from){
-  let h=(goals.hist||[]).filter(e=>e.from!==from);
-  if (!h.length) h.push({from:'0000-00-00', bed:before.bed, wake:before.wake, move:before.move});
-  h.push({from, bed:goals.bed, wake:goals.wake, move:goals.move});
-  h.sort((a,b)=>a.from<b.from?-1:a.from>b.from?1:0);
-  if (h.length>40){ h=h.slice(-40); h[0]={...h[0], from:'0000-00-00'}; }
-  goals.hist=h;
-}
 const fmtT = m => `${(Math.floor(m/60)%12)||12}:${pad(m%60)} ${m<720?'am':'pm'}`;
 const hhmm = m => `${pad(Math.floor(m/60))}:${pad(m%60)}`;
-/* In bed by the goal bedtime and asleep about the goal length, each with 30 minutes of slack. Entries with hours only skip the bedtime check. */
-const afterNoon = m => (m-720+1440)%1440;
-const activeMin = d => d&&d.move ? (d.move.walk||0)+(d.move.other||0) : 0;
-const sleepD = (d,g) => !!(d&&d.sleep&&d.sleep.h*60>=g.sleep*60-30&&(d.sleep.bed==null||afterNoon(d.sleep.bed)<=afterNoon(g.bed)+30));
-const moveD = (d,g) => !!(d&&d.move&&(d.move.lift||activeMin(d)>=g.move));
+const activeMin = Rules.activeMinutes, sleepD = Rules.sleepDone, moveD = Rules.moveDone;
 /* A day is done for food (meals planned and eaten), sleep (goal hours), exercise (goal minutes, or a strength workout), or all three. */
-function doneFor(kind, d, g=GOALS0(ME&&ME.goals)){
-  return kind==='food'?completeD(d) : kind==='sleep'?sleepD(d,g) : kind==='move'?moveD(d,g) : completeD(d)&&sleepD(d,g)&&moveD(d,g);
-}
-/* Rest days are per streak: d.rest covers food, d.restSleep sleep, d.restMove exercise. A day is 'done', 'rest' (covered) or 'miss'.
-   For everything, each part must be done or covered. */
-const REST_KEY = {food:'rest', sleep:'restSleep', move:'restMove'}, TOKEN_KEY = {food:'tokens', sleep:'tokensSleep', move:'tokensMove'}, EARNED_KEY = {sleep:'gotRestSleep', move:'gotRestMove'};
-function statusFor(kind, d, g){
-  if (kind==='all'){ const ps=['food','sleep','move'].map(k=>statusFor(k,d,g)); return ps.every(x=>x==='done')?'done':ps.every(x=>x!=='miss')?'rest':'miss'; }
-  return doneFor(kind,d,g)?'done':(d&&d[REST_KEY[kind]])?'rest':'miss';
-}
+const doneFor = (kind, d, g=GOALS0(ME&&ME.goals)) => Rules.doneFor(kind, d, g);
+const {REST_KEY, TOKEN_KEY, EARNED_KEY, statusFor} = Rules, bestKey = Rules.BEST_KEY;
 const STREAKS = [['food',null,'Food'],['sleep','moon','Sleep'],['move','shoe','Exercise'],['all','star','Everything']];
-const bestKey = {food:'best', sleep:'bestSleep', move:'bestMove', all:'bestAll'};
-/* Streak: complete days in a row ending today (or yesterday); rest days keep it going without adding to it. */
-function streakOf(days, today=0, kind='food', goals=ME&&ME.goals){
-  let n=0; for (let o=today-1;o>=today-400;o--){ const st=statusFor(kind,peek(days,keyOf(o)),goalsAt(goals,keyOf(o))); if (st==='done') n++; else if (st==='rest') continue; else break; }
-  if (doneFor(kind,peek(days,keyOf(today)),goalsAt(goals,keyOf(today)))) n++; return n;
-}
-const streak = (kind='food') => streakOf(DAYS,0,kind);
+/* The server works streaks out from the whole history and says where they stood as of yesterday (STATUS); today is added here, so a
+   tap shows at once. */
+let STATUS=null;
+const streak = (kind='food') => (STATUS?STATUS.streaks[kind].before:0) + (doneFor(kind,peek(DAYS,keyOf(0)),goalsFor(0))?1:0);
 const bestOf = kind => Math.max(streak(kind), ME.state[bestKey[kind]]||0);
 const fmtH = h => Math.floor(h)+'h'+(h%1?' '+Math.round(h%1*60)+'m':'');
 const hasHistory = () => Object.keys(DAYS).some(k=>offsetOfKey(k)<-1 && mealsOfD(DAYS[k]).some(m=>m.items.length));
 const comeback = () => hasHistory() && !isComplete(-1) && !isRest(-1);
 
-const saveTimers={};
-function saveDay(o){
-  const k=keyOf(o); clearTimeout(saveTimers[k]);
-  saveTimers[k]=setTimeout(()=>{ saveTimers[k]=null; api('/days/'+k,{method:'PUT',body:{data:DAYS[k]||blank()}}).catch(e=>toast('mystery','Couldn’t save that. Check your connection.')); }, 500);
+/* ---------- Changes ----------
+   Every change to a day is a small op (see applyOp in shared.js). It is applied here at once, so taps feel instant, and queued to be
+   sent to the server, which applies the same code to the stored day. Changes that couldn't be sent (no connection) wait, in order, and are
+   tried again; each has an id, so one sent twice counts once. Two devices changing the same day both keep their changes. */
+const QKEY='pwf-queue';
+let OPQ=[]; try { OPQ=JSON.parse(localStorage.getItem(QKEY)||'[]'); } catch(e){}
+const saveQueue=()=>{ try { localStorage.setItem(QKEY, JSON.stringify(OPQ)); } catch(e){} };
+const uid=()=>Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(36).padStart(2,'0')).join('').slice(0,22);
+let flushing=false, inflight=null, flushTimer=null, retryMs=0;
+const queued = k => OPQ.some(c=>c.date===k);
+const pendingWork = () => OPQ.length>0 || flushing;
+const ctxFor = k => ({food:id=>F[id], date:k, today:keyOf(0)});
+/* Change the day at offset o. Returns the day, or null if the change can't be made. */
+function act(o, ...ops){
+  const k=keyOf(o), copy=structuredClone(day(o)), wasPlanned=plannedD(copy);
+  try { ops.forEach(op=>Rules.applyOp(copy, op, ctxFor(k))); } catch(e){ toast('mystery', e.message); return null; }
+  DAYS[k]=copy;
+  const last=OPQ[OPQ.length-1];
+  if (last && last!==inflight && last.date===k && last.ops.length+ops.length<=40) last.ops.push(...ops);
+  else OPQ.push({id:uid(), date:k, today:keyOf(0), ops:[...ops]});
+  saveQueue(); clearTimeout(flushTimer); flushTimer=setTimeout(flush, 250);
+  if (!wasPlanned && plannedD(copy) && o<=0) setTimeout(()=>celebrate('star','Fully planned. Now go enjoy it.'), 100);
+  return copy;
 }
+async function flush(){
+  if (flushing) return; flushing=true;
+  try {
+    while (OPQ.length){
+      const ch=OPQ[0]; inflight=ch;
+      try {
+        const r=await api(`/days/${ch.date}/changes`,{method:'POST',body:{id:ch.id,today:ch.today,ops:ch.ops}});
+        OPQ.shift(); inflight=null; saveQueue(); retryMs=0; takeServerDays(r.days); applyStatus(r.status, r.events);
+      } catch(e){
+        inflight=null;
+        if (e.status>=400 && e.status<500 && e.status!==401 && e.status!==429){ // the server refused it: drop it and show what the server has
+          OPQ.shift(); saveQueue(); toast('mystery', e.message); await reloadDay(ch.date);
+        } else { retryMs=Math.min(30000, (retryMs||1000)*2); clearTimeout(flushTimer); flushTimer=setTimeout(flush, retryMs); break; }
+      }
+    }
+  } finally { flushing=false; inflight=null; }
+}
+/* Days the server sent back replace ours, unless more changes to that day are still waiting to be sent. */
+function takeServerDays(days){
+  let changed=false;
+  for (const [k,d] of Object.entries(days||{})){ if (queued(k)) continue; if (JSON.stringify(DAYS[k])!==JSON.stringify(d)){ DAYS[k]=d; changed=true; } }
+  if (changed && ME && $('sheet').hidden) render();
+}
+async function reloadDay(k){ try { const r=await api(`/days?from=${k}&to=${k}`); DAYS[k]=r.days[k]||blank(); if ($('sheet').hidden) render(); } catch(e){} }
+/* What the server worked out: streaks, rest days, best streaks, badges, and things worth a cheer. */
+function applyStatus(st, events){
+  if (!st || !ME) return;
+  STATUS=st;
+  ME.state={...ME.state, tokens:st.tokens.food, tokensSleep:st.tokens.sleep, tokensMove:st.tokens.move, best:st.best.food, bestSleep:st.best.sleep, bestMove:st.best.move, bestAll:st.best.all, comebacks:st.comebacks, badges:st.badges.filter(b=>b.got).map(b=>b.id)};
+  (events||[]).forEach(handleEvent);
+  renderHud(); if (ME && $('sheet').hidden && (tab==='me'||tab==='today')) render();
+}
+const KIND_NAME = {food:'food', sleep:'sleep', move:'exercise'};
+function handleEvent(e){
+  if (e.type==='complete' && e.kind==='food'){
+    if (e.comeback) celebrate('star','Comeback complete. Fresh streak started.');
+    else if (e.all) celebrate('star', `Everything done today. ${e.allStreak}-day streak.`);
+    else celebrate('star', `Day complete. Streak: ${e.streak} day${e.streak===1?'':'s'}.`);
+  }
+  else if (e.type==='complete') celebrate('star', `Everything done today. ${e.streak}-day streak across food, sleep and exercise.`);
+  else if (e.type==='goal') celebrate(e.kind==='sleep'?'moon':'shoe', e.kind==='sleep'?`Sleep goal met. ${e.streak}-day sleep streak.`:`Exercise goal met. ${e.streak}-day exercise streak.`);
+  else if (e.type==='planned') celebrate('star', e.earned?'Planned ahead. You earned a rest day.':'Planned ahead. Your rest days are full.');
+  else if (e.type==='rest') setTimeout(()=>toast('coffee',`Yesterday got away from you, so a rest day covered your ${KIND_NAME[e.kind]} streak${e.days>1?` (${e.days} days)`:''}. It’s safe.`),600);
+  else if (e.type==='earned') setTimeout(()=>celebrate(e.kind==='sleep'?'moon':'shoe', `14 days in a row. You earned a ${KIND_NAME[e.kind]} rest day.`),300);
+  else if (e.type==='badge'){ const b=STATUS&&STATUS.badges.find(x=>x.id===e.id); if (b){ rewardQueue.push(b); if ($('reward').hidden && $('sheet').hidden) showNextReward(); } }
+}
+/* Ask the server to bring progress up to date (spend rest days on missed days, earn them, record bests and badges). */
+async function settleNow(){
+  try { const r=await api('/settle',{method:'POST',body:{today:keyOf(0)}}); takeServerDays(r.days); applyStatus(r.status, r.events); } catch(e){}
+}
+
 /* Days outside what boot loaded get fetched as you page between weeks. */
 let LOADED={from:0,to:0}; const daysPending=new Set();
 async function ensureDays(from, to){
@@ -128,14 +165,28 @@ async function ensureDays(from, to){
   const qf = from<LOADED.from ? a : LOADED.to+1, qt = to>LOADED.to ? b : LOADED.from-1;
   try {
     const got=(await api(`/days?from=${keyOf(qf)}&to=${keyOf(qt)}`)).days;
-    Object.keys(got).forEach(k=>{ if (!saveTimers[k]) DAYS[k]=got[k]; });
+    Object.keys(got).forEach(k=>{ if (!queued(k)) DAYS[k]=got[k]; });
     learnFoods(got); LOADED={from:Math.min(qf,LOADED.from), to:Math.max(qt,LOADED.to)};
     if (tab==='today' && $('sheet').hidden) render();
   } catch(e){ toast('mystery','Couldn’t load that week. Check your connection.'); }
   finally { setTimeout(()=>daysPending.delete(want), 3000); }
 }
-let meTimer;
-function saveMe(patch){ Object.assign(ME, patch); clearTimeout(meTimer); meTimer=setTimeout(()=>{ api('/me',{method:'PUT',body:{name:ME.name,avatar:ME.avatar,goals:ME.goals,goalsFrom:keyOf(0),state:ME.state}}).catch(()=>toast('mystery','Couldn’t save your settings.')); }, 400); }
+let meTimer=null, mePatch={};
+/* Settings changes send only what changed. patch.state and patch.goals hold the full new object; the difference from before is what goes. */
+function saveMe(patch){
+  const before={goals:ME.goals, state:ME.state}, send={};
+  if (patch.name!==undefined) send.name=patch.name;
+  if (patch.avatar!==undefined) send.avatar=patch.avatar;
+  for (const key of ['goals','state']) if (patch[key]){
+    const o={}; for (const [k,v] of Object.entries(patch[key])) if (k!=='hist' && JSON.stringify(v)!==JSON.stringify(before[key]&&before[key][k])) o[k]=v;
+    if (Object.keys(o).length) send[key]=o;
+  }
+  Object.assign(ME, patch);
+  for (const [k,v] of Object.entries(send)) mePatch[k]=(k==='goals'||k==='state')?{...mePatch[k],...v}:v;
+  if (!Object.keys(mePatch).length) return;
+  clearTimeout(meTimer);
+  meTimer=setTimeout(()=>{ meTimer=null; const body={...mePatch, goalsFrom:keyOf(0)}; mePatch={}; api('/me',{method:'PUT',body}).catch(()=>toast('mystery','Couldn’t save your settings.')); }, 400);
+}
 
 function recents(){
   const count={};
@@ -162,7 +213,7 @@ function showAuth(msg=''){
      <label class="field">Handle<input id="fHandle" name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20" placeholder="e.g. sunny_toast" required></label>
      ${su?`<label class="field">Name<input id="fName" name="name" autocomplete="name" maxlength="40" placeholder="What friends call you"></label>`:''}
      <label class="field">Password<input id="fPass" name="password" type="password" autocomplete="${su?'new-password':'current-password'}" minlength="8" maxlength="200" required></label>
-     ${su?`<div class="field">Your food<div class="av-pick">${AVATAR_CHOICES.slice(0,10).map(id=>`<button type="button" class="${id===authAvatar?'on':''}" data-act="authav" data-id="${id}" aria-label="${F[id].name}">${ico(id)}</button>`).join('')}</div></div>`:''}
+     ${su?`<div class="field">Your food<div class="av-pick">${AVATAR_CHOICES.slice(0,10).map(id=>`<button type="button" class="${id===authAvatar?'on':''}" data-act="authav" data-id="${esc(id)}" aria-label="${esc(F[id].name)}">${ico(id)}</button>`).join('')}</div></div>`:''}
      <div class="auth-err" id="authErr" role="alert">${esc(msg)}</div>
      <button class="big-btn" id="authGo" type="submit">${su?'Create account':'Sign in'}</button>
    </form>
@@ -176,47 +227,22 @@ function showAuth(msg=''){
 }
 
 /* ---------- Boot ---------- */
-let catalogVersion=-1;
+let catalogVersion=window.__CATALOG__?window.__CATALOG__.version:-1;
 async function loadCatalog(){
-  try { const cat=await api('/catalog'); if (cat.version!==catalogVersion){ catalogVersion=cat.version; applyCatalog(cat); } } catch(e){}
+  try { const cat=await api('/catalog'); if (cat.version!==catalogVersion){ catalogVersion=cat.version; try { localStorage.setItem('pwf-catalog', JSON.stringify(cat)); } catch(e){} applyCatalog(cat); } } catch(e){}
 }
 async function boot(){
   try {
     const [me]=await Promise.all([api('/me'), loadCatalog()]); ME=me.user; COUNTS=me.counts;
   } catch(e){ if (e.status===401) return showAuth(); $('loading').textContent='Couldn’t reach the kitchen. Refresh to try again.'; return; }
+  await flush(); // changes made offline go first, so what we load next includes them
   const [d,s,f]=await Promise.all([api(`/days?from=${keyOf(-70)}&to=${keyOf(7)}`), api('/saved'), api('/foods')]);
   LOADED={from:-70,to:7};
   MINE=f.foods; MINE.forEach(registerMine); APPS=null;
-  DAYS=d.days; SAVED=s.saved; learnFoods(DAYS); SAVED.forEach(x=>learnFoods(x.m));
-  spendRestDay();
+  DAYS=d.days; SAVED=s.saved;
   $('auth').hidden=true; $('loading').hidden=true; $('app').hidden=false;
   tab='today'; sel=0; wk=0; render();
-}
-/* A missed yesterday spends a rest day from that streak's own pool, if it has one and the streak was going
-   (sleep and exercise only if you track them). Food keeps its old rule: a rest the day before also counts as going. */
-const KIND_NAME = {food:'food', sleep:'sleep', move:'exercise'};
-function spendRestDay(){
-  const y=peek(DAYS,keyOf(-1)), st={...ME.state}, spent=[];
-  ['food','sleep','move'].forEach(k=>{
-    if (!st[TOKEN_KEY[k]] || statusFor(k,y,goalsFor(-1))!=='miss') return;
-    if (!(streakOf(DAYS,-1,k)>0 || (k==='food' && isRest(-2)))) return;
-    day(-1)[REST_KEY[k]]=true; st[TOKEN_KEY[k]]--; spent.push(KIND_NAME[k]);
-  });
-  if (!spent.length) return;
-  saveDay(-1); saveMe({state:st});
-  setTimeout(()=>toast('coffee',`Yesterday got away from you, so a rest day covered your ${spent.join(' and ')} streak${spent.length>1?'s':''}. ${spent.length>1?'They’re':'It’s'} safe.`),600);
-}
-/* Sleep and exercise rest days are earned at every 14-day streak, up to 2. Looks back a week so a milestone logged elsewhere (the AI app) still counts. */
-function earnRests(){
-  const st={...ME.state}; let got=null;
-  ['sleep','move'].forEach(k=>{
-    for (let o=-6;o<=0;o++){ const d=peek(DAYS,keyOf(o));
-      if (d && !d[EARNED_KEY[k]] && doneFor(k,d,goalsFor(o)) && streakOf(DAYS,o,k)%14===0){
-        day(o)[EARNED_KEY[k]]=true; saveDay(o); st[TOKEN_KEY[k]]=Math.min(2,(st[TOKEN_KEY[k]]||0)+1); got=k; } }
-  });
-  if (!got) return;
-  saveMe({state:st});
-  setTimeout(()=>celebrate(got==='sleep'?'moon':'shoe', `14 days in a row. You earned a ${KIND_NAME[got]} rest day.`),300);
+  await settleNow();
 }
 
 /* ---------- Rendering ---------- */
@@ -271,7 +297,7 @@ function vToday(){
   h+=`</div>`+banner();
   const d=day(sel);
   SLOTS.forEach(([s,l])=>{ const m=d[s], empty=!m.items.length, n=nut(m.items);
-    h+=`<article class="meal ${empty?'empty':''} ${m.eaten&&!empty?'eaten':''}" data-act="open" data-slot="${s}">
+    h+=`<article class="meal ${empty?'empty':''} ${m.eaten&&!empty?'eaten':''}" data-act="open" data-slot="${s}" tabindex="0" aria-label="${l}, ${empty?'empty':fmt(n.kcal)+' calories'}. Press Enter to ${empty?'add food':'edit'}.">
       ${plate(m,'pl',WIDE.matches?3:2)}
       <div class="meal-b"><div class="meal-h"><h3>${l}</h3>${empty?'':`<span class="kcal">${fmt(n.kcal)} cal</span>`}</div>
       ${empty?`<span class="hint">+ Add ${l.toLowerCase()}</span>`:`<p class="meal-items">${esc(describe(m).join(', '))}</p>
@@ -281,7 +307,8 @@ function vToday(){
   if (mealsOfD(d).some(m=>m.items.length)) h+=`<button class="linkbtn" data-act="shareday">Share this whole day</button>`;
   const kcal=nut(mealsOfD(d).flatMap(m=>m.items)).kcal;
   if (kcal>0){ const S=ME.state;
-    if (!(S.height&&S.age&&S.sex)) h+=`<p class="sub level-off">Add your height, age and sex on the Me tab to see the weight this day would level off at.</p>`;
+    if (S.age && S.age<18) { /* Adult formula and adult BMI cut-off: not meaningful for a growing body, so nothing is shown. */ }
+    else if (!(S.height&&S.age&&S.sex)) h+=`<p class="sub level-off">Add your height, age and sex on the Me tab to see the weight this day would level off at.</p>`;
     else { const lb=levelOffLb(kcal,S); if (lb) h+=`<p class="sub level-off" title="The weight where these calories match what your body burns (Mifflin-St Jeor, ${ACT[S.act||'low'][0].toLowerCase()} activity). A rough guide.">Eating like this every day, you’d level off around ${lb} lb.</p>`; } }
   return h;
 }
@@ -316,21 +343,21 @@ function moveSet(d, key, v){
   if (key==='other' && !v) delete m.what;
   if (Object.keys(m).length) d.move=m; else delete d.move;
 }
+/* Sleep and exercise: `change` edits a copy of the day; whatever it changed is sent as ops. */
 function track(change){
-  const o=sel, d=day(o), g=goalsFor(o), was={sleep:sleepD(d,g), move:moveD(d,g), all:doneFor('all',d,g)};
-  change(d); saveDay(o); render();
-  if (o!==0) return;
-  const n=k=>`${streak(k)}-day`;
-  if (!was.all && doneFor('all',d,g)) celebrate('star', `Everything done today. ${n('all')} streak across food, sleep and exercise.`);
-  else if (!was.sleep && sleepD(d,g)) celebrate('moon', `Sleep goal met. ${n('sleep')} sleep streak.`);
-  else if (!was.move && moveD(d,g)) celebrate('shoe', `Exercise goal met. ${n('move')} exercise streak.`);
+  const o=sel, d=day(o), copy=structuredClone(d); change(copy);
+  const ops=[]; for (const [t,key] of [['sleep','sleep'],['move','move']]) if (JSON.stringify(copy[key]||null)!==JSON.stringify(d[key]||null)) ops.push({t, v:copy[key]||null});
+  if (ops.length) act(o, ...ops);
+  render();
 }
 
 /* The weight a day's calories would hold steady: solve Mifflin-St Jeor
    (kcal = activity × (10·kg + 6.25·cm − 5·age + 5 or −161)) for kg.
-   Returns 0 when that weight is underweight for the person's height (BMI under 18.5): we never show those. */
+   Returns 0 when that weight is underweight for the person's height (BMI under 18.5): we never show those.
+   Also 0 under age 18: the formula and the BMI cut-off are for adults. */
 const ACT={low:['Low',1.2], some:['Some',1.375], lots:['Lots',1.55]};
 function levelOffLb(kcal, {height, age, sex, act}){
+  if (!(age>=18)) return 0;
   const cm=height*2.54, kg=(kcal/ACT[act||'low'][1] - 6.25*cm + 5*age - (sex==='m'?5:-161))/10;
   if (kg < 18.5*(cm/100)**2) return 0;
   return Math.round(kg*2.20462/5)*5; }
@@ -368,42 +395,11 @@ function bindFeedSearch(){ const i=$('peopleSearch'); if (!i) return;
       const l=$('peopleList'); if (l) l.innerHTML=peopleHTML(); else { render(); const s=$('peopleSearch'); s.focus(); s.setSelectionRange(s.value.length,s.value.length); } }, 250); });
 }
 
-function badges(){ const st=streak(), rainbow=GROUPS.every(g=>(nut(mealsOfD(day(0)).flatMap(m=>m.items)).gs[g.k]||0)>=g.t);
-  const anyMeal=Object.values(DAYS).some(d=>mealsOfD(d).some(m=>m.items.length));
-  const best=Math.max(st,ME.state.best||0), got=new Set(ME.state.badges||[]);
-  const planned=Object.keys(DAYS).some(k=>offsetOfKey(k)>0 && plannedD(DAYS[k]));
-  const bS=bestOf('sleep'), bM=bestOf('move'), bA=bestOf('all');
-  return [
-    ['first','egg_fried','First meal','You added your first meal. Welcome to the table.',anyMeal?1:0,1],
-    ['streak7','coffee','7-day streak','Seven complete days in a row.',Math.min(best,7),7],
-    ['streak30','star','30-day streak','A whole month of complete days.',Math.min(best,30),30],
-    ['planner','pancake','Planner','You planned a whole day ahead of time.',planned?1:0,1],
-    ['rainbow','strawberry','Rainbow day','Every food group filled in one day.',rainbow?1:0,1],
-    ['comeback','tea','Comeback','You came back after a missed day and finished it.',Math.min(ME.state.comebacks||0,1),1],
-    ['follow1','cherries','First follow','You followed your first friend.',COUNTS.following?1:0,1],
-    ['followers5','blueberries','5 followers','Five people are following your meals.',Math.min(COUNTS.followers,5),5],
-    ['sleep7','moon','Good sleeper','Seven nights in a row at your sleep goal.',Math.min(bS,7),7],
-    ['move7','shoe','Mover','Seven days in a row at your exercise goal.',Math.min(bM,7),7],
-    ['fullday','kiwi','Full day','Food, sleep and exercise all done in one day.',Math.min(bA,1),1],
-    ['all7','pineapple','Everything streak','Seven days in a row with food, sleep and exercise all done.',Math.min(bA,7),7]
-  ].map(([id,icon,name,desc,v,t])=>({id,icon,name,desc,v,t,got:got.has(id)||v>=t})); }
+/* The badge list comes from the server (names and goals are in shared.js, so everyone sees the same). */
+const badges = () => (STATUS?STATUS.badges:[]);
 
-/* Rewards: each badge pops up once, the moment it's earned. Badges earned before this existed are recorded quietly. */
+/* Rewards: each badge pops up once, the moment the server says it was earned. */
 const rewardQueue=[];
-function checkRewards(){
-  if (!ME) return;
-  earnRests();
-  /* The food best is recorded when a day completes (afterChange); the others are recorded here. */
-  const up={}; ['sleep','move','all'].forEach(k=>{ const n=streak(k); if (n>(ME.state[bestKey[k]]||0)) up[bestKey[k]]=n; });
-  if (Object.keys(up).length) saveMe({state:{...ME.state,...up}});
-  const now=badges().filter(b=>b.v>=b.t).map(b=>b.id);
-  if (!Array.isArray(ME.state.badges)){ saveMe({state:{...ME.state, badges:now}}); return; }
-  const fresh=now.filter(id=>!ME.state.badges.includes(id));
-  if (!fresh.length) return;
-  saveMe({state:{...ME.state, badges:[...ME.state.badges, ...fresh]}});
-  const all=badges(); fresh.forEach(id=>rewardQueue.push(all.find(b=>b.id===id)));
-  if ($('reward').hidden) showNextReward();
-}
 function showNextReward(){
   const b=rewardQueue.shift(), el=$('reward');
   if (!b){ el.hidden=true; return; }
@@ -443,14 +439,17 @@ function vMe(){
     <div class="row">Age${stepper('age', S.age||'—')}</div>
     <div class="row">Sex<div class="seg-ctl">${[['m','Male'],['f','Female']].map(([k,l])=>`<button class="${S.sex===k?'on':''}" data-act="sex" data-v="${k}">${l}</button>`).join('')}</div></div>
     <div class="row">Activity<div class="seg-ctl">${Object.entries(ACT).map(([k,[l]])=>`<button class="${(S.act||'low')===k?'on':''}" data-act="actlvl" data-v="${k}">${l}</button>`).join('')}</div></div>
-    <div class="sub">Used to show the weight each day’s calories would level off at. Nobody else sees these.</div></div>`;
+    <div class="sub">${S.age&&S.age<18?'Under 18, the weight estimate stays off. It’s made for adults.':'Used to show the weight each day’s calories would level off at (adults only).'} Nobody else sees these.</div></div>`;
   h+=installCard();
   h+=`<div class="sec-h"><h2>AI apps</h2><span>${APPS?APPS.length:''}</span></div><div class="rowcard">
     <div class="sub">Let an AI app like Claude log, plan and check off your meals. Add this address as a connector (an MCP server), then sign in when it asks.</div>
     <div class="row"><code class="mcp-url">${location.origin}/mcp</code><button class="chip" data-act="copymcp">Copy</button></div>`;
   if (APPS===null) loadApps();
   else APPS.forEach(a=>{ h+=`<div class="saved"><span class="plbox" style="width:36px">${spr('star')}</span><div><b>${esc(a.name)}</b><small>Last signed in ${new Date(a.last).toLocaleDateString('en-US',{month:'short',day:'numeric'})}</small></div><button class="linkbtn del" data-act="delapp" data-id="${esc(a.id)}">Disconnect</button></div>`; });
-  h+=`</div><div class="sec-h"><h2>Who sees my meals</h2></div><div class="rowcard"><div class="row">My meals<div class="seg-ctl">${[['me','Just me'],['followers','Followers'],['public','Anyone']].map(([k,l])=>`<button class="${ME.state.vis===k?'on':''}" data-act="vis" data-v="${k}">${l}</button>`).join('')}</div></div><div class="sub">Followers see everything: your meals, calories, macros, sleep, exercise and history. They can add any of your meals to their own day.</div></div>
+  h+=`</div><div class="sec-h"><h2>Who sees my meals</h2></div><div class="rowcard"><div class="row">My meals<div class="seg-ctl">${[['me','Just me'],['followers','Followers'],['public','Anyone']].map(([k,l])=>`<button class="${ME.state.vis===k?'on':''}" data-act="vis" data-v="${k}">${l}</button>`).join('')}</div></div><div class="sub">Followers see everything: your meals, calories, macros, sleep, exercise and history. They can add any of your meals to their own day.</div>
+    <div class="row">New followers<div class="seg-ctl">${[[false,'Follow right away'],[true,'I approve each']].map(([k,l])=>`<button class="${!!ME.state.approve===k?'on':''}" data-act="approve" data-v="${k}">${l}</button>`).join('')}</div></div>
+    <div class="row">Followers${COUNTS.requests?`<span class="sub">${COUNTS.requests} waiting</span>`:''}<button class="chip soft" data-act="followers">Manage</button></div></div>
+   <div class="sec-h"><h2>Account</h2></div><div class="rowcard"><div class="row">Settings<button class="chip soft" data-act="account">Open</button></div><div class="sub">Change your password, sign out other devices, download your data or delete your account.</div></div>
    <button class="linkbtn" data-act="logout">Sign out</button>`;
   return h;
 }
@@ -480,13 +479,42 @@ function render(){
   /* Pair each section heading with its card so wide screens can lay sections out in columns. */
   v.querySelectorAll(':scope > .sec-h, :scope > .cols > .sec-h').forEach(hd=>{ const next=hd.nextElementSibling, sec=document.createElement('section'); sec.className='sec'; hd.before(sec); sec.append(hd); if (next && !next.matches('.sec-h, .post, .meal')) sec.append(next); });
   if (tab==='feed') bindFeedSearch();
-  checkRewards();
+  if (rewardQueue.length && $('reward').hidden && $('sheet').hidden) showNextReward(); // rewards wait until you're out of the meal builder
 }
 
 /* ---------- Sheets ---------- */
+function accountSheet(){
+  openSheet(`<div class="s-head"><h2>Account</h2><button class="chip soft" data-act="close">Close</button></div><div class="s-body">
+   <div class="rowcard">
+    <div class="row">Password<button class="chip soft" data-act="pwform">Change</button></div>
+    <div class="row">Other devices<button class="chip soft" data-act="signoutothers">Sign them out</button></div>
+    <div class="row">Your data<button class="chip soft" data-act="exportdata">Download</button></div></div>
+   <div class="rowcard"><div class="sub">Deleting your account removes your meals, saved meals, foods and followers for good. It can’t be undone.</div><button class="linkbtn del" data-act="delform">Delete my account…</button></div></div>`, true);
+}
+function passwordSheet(){
+  openSheet(`<div class="s-head"><h2>Change password</h2><button class="chip soft" data-act="account">Back</button></div><div class="s-body">
+   <label class="field">Current password<input id="pwCur" type="password" autocomplete="current-password" maxlength="200"></label>
+   <label class="field">New password<input id="pwNew" type="password" autocomplete="new-password" minlength="8" maxlength="200"></label>
+   <div class="sub">At least 8 characters. Your other devices are signed out when you change it.</div>
+   <div class="auth-err" id="pwErr" role="alert"></div><button class="big-btn" data-act="dopw">Change password</button></div>`, true);
+}
+function deleteAccountSheet(){
+  openSheet(`<div class="s-head"><h2>Delete account</h2><button class="chip soft" data-act="account">Back</button></div><div class="s-body">
+   <div class="sub">This removes everything: your days, saved meals, your foods, your followers and the AI apps you connected. You can download your data first.</div>
+   <label class="field">Type your password to confirm<input id="delPw" type="password" autocomplete="current-password" maxlength="200"></label>
+   <div class="auth-err" id="delErr" role="alert"></div><button class="big-btn danger" data-act="dodelete">Delete everything</button></div>`, true);
+}
+async function followersSheet(){
+  let r; try { r=await api('/followers'); } catch(e){ toast('mystery', e.message); return; }
+  const row=(p,btns)=>`<div class="saved"><span class="plbox" style="width:36px">${avatarIco(p.avatar)}</span><div><b>${esc(p.name)}</b><small>@${esc(p.handle)}${p.pending?' · waiting for you':''}</small></div><span class="row" style="gap:6px">${btns}</span></div>`;
+  const b=(act,who,l,cls='soft')=>`<button class="chip ${cls}" data-act="${act}" data-who="${esc(who)}">${l}</button>`;
+  openSheet(`<div class="s-head"><h2>Followers</h2><button class="chip soft" data-act="close">Close</button></div><div class="s-body">
+   ${r.followers.length?r.followers.map(p=>row(p,(p.pending?b('fapprove',p.handle,'Approve','go'):'')+b('fremove',p.handle,'Remove')+b('fblock',p.handle,'Block'))).join(''):'<div class="empty-note">No one follows you yet.</div>'}
+   ${r.blocked.length?`<div class="sec-h"><h2>Blocked</h2></div>`+r.blocked.map(p=>row(p,b('funblock',p.handle,'Unblock'))).join(''):''}</div>`, true);
+}
 function openSheet(html, tall){ const s=$('sheet'); s.className='sheet'+(tall?' tall':''); s.innerHTML=`<div class="grab"></div>`+html; s.hidden=false; $('scrim').hidden=false; }
-function closeSheet(){ $('sheet').hidden=true; $('scrim').hidden=true; if (B) saveDay(sel); B=null; render(); }
-function closeSheetIfOpen(){ if(!$('sheet').hidden){ $('sheet').hidden=true; $('scrim').hidden=true; if (B) saveDay(sel); B=null; } }
+function closeSheet(){ $('sheet').hidden=true; $('scrim').hidden=true; B=null; render(); }
+function closeSheetIfOpen(){ if(!$('sheet').hidden){ $('sheet').hidden=true; $('scrim').hidden=true; B=null; } }
 
 let B=null, lastBoxes=[];
 function openBuilder(slot, keep){
@@ -509,19 +537,19 @@ function openBuilder(slot, keep){
 }
 const curMeal = () => day(sel)[B.slot];
 function editorHTML(m, i){
-  const it=m.items[i], f=F[it.id], ni=nut([it]), kids=kidsOf(m,it);
+  const it=m.items[i], f=foodOfItem(it), ni=nut([it]), kids=kidsOf(m,it);
   let h=`<div class="b-edit"><div class="b-edit-h"><button class="back" data-act="desel">${mark('back')}Back</button><button class="linkbtn" data-act="rm" style="padding:0">Remove</button></div>
-    <div class="b-edit-h"><strong>${ico(it.id,it.tf)} ${esc(itemName(it))}</strong><span class="kcal">${fmt(ni.kcal)} cal · ${fmt(ni.p)}g protein</span></div>
+    <div class="b-edit-h"><strong>${icoOf(it)} ${esc(itemName(it))}</strong><span class="kcal">${fmt(ni.kcal)} cal · ${fmt(ni.p)}g protein</span></div>
     <div class="b-edit-h"><div class="stepper"><button data-act="qty" data-d="-0.5" aria-label="Less">${mark('minus')}</button><span>${qLabel(it.q)} ${esc(f.serv)}</span><button data-act="qty" data-d="0.5" aria-label="More">${mark('plus')}</button></div><button class="linkbtn" data-act="editnut" style="padding:0">${it.nv?'Edited nutrition':'Edit nutrition'}</button>${!f.custom||it.nv?`<button class="linkbtn" data-act="keepitem" style="padding:0">Save to My foods</button>`:''}</div>
     ${f.tf.length?`<div class="tfs">${['', ...f.tf].map(t=>`<button class="tf ${(it.tf||'')===t?'on':''}" data-act="tf" data-t="${t}">${ico(it.id,t||null)}${t?TF[t].l:'As is'}</button>`).join('')}</div>`:''}`;
   if (canHold(it)) h+=`<p class="arr-tip">Tap foods below to put them on the ${esc(itemName(it).toLowerCase())}.</p>${kids.length?`<div class="layers">On it: ${kids.map(o=>`<button class="it" data-act="pick" data-i="${o.i}">${ico(o.it.id,o.it.tf)}${esc(itemName(o.it))}</button>`).join('')}</div>`:''}`;
   /* Anything not holding food can itself go on a container (one level deep): beans into a rice bowl. */
   if (!isDrink(it) && !kids.length){ const hosts=m.items.map((x,j)=>({x,j})).filter(o=>o.j!==i && canHold(o.x));
-    if (hosts.length) h+=`<div class="layers">On: <button class="tf ${it.in==null?'on':''}" data-act="puton" data-k="">Plate</button>${hosts.map(o=>`<button class="tf ${it.in===o.x.k?'on':''}" data-act="puton" data-k="${o.x.k}">${ico(o.x.id,o.x.tf)}${esc(itemName(o.x))}</button>`).join('')}</div>`; }
+    if (hosts.length) h+=`<div class="layers">On: <button class="tf ${it.in==null?'on':''}" data-act="puton" data-k="">Plate</button>${hosts.map(o=>`<button class="tf ${it.in===o.x.k?'on':''}" data-act="puton" data-k="${esc(o.x.k)}">${icoOf(o.x)}${esc(itemName(o.x))}</button>`).join('')}</div>`; }
   return h+`</div>`;
 }
 function chipsHTML(m){
-  const chip=(it,i,host)=>`<button class="it ${B.sel===i?'sel':''} ${B.hop===i?'hop':''}" data-act="pick" data-i="${i}">${ico(it.id,it.tf)}${it.q!==1?qLabel(it.q)+' ':''}${esc(itemName(it))}${host?` <span class="in">on ${esc(itemName(host).toLowerCase())}</span>`:''}</button>`;
+  const chip=(it,i,host)=>`<button class="it ${B.sel===i?'sel':''} ${B.hop===i?'hop':''}" data-act="pick" data-i="${i}">${icoOf(it)}${it.q!==1?qLabel(it.q)+' ':''}${esc(itemName(it))}${host?` <span class="in">on ${esc(itemName(host).toLowerCase())}</span>`:''}</button>`;
   let h=''; m.items.forEach((it,i)=>{ if (hostOf(m,it)) return; h+=chip(it,i); kidsOf(m,it).forEach(o=>{ h+=chip(o.it,o.i,it); }); });
   return h;
 }
@@ -540,7 +568,7 @@ function renderBuilder(){
   B.hop=-1;
 }
 function renderCats(){ $('bCats').innerHTML = BCATS.map(([k,l])=>`<button class="cat ${B.cat===k&&!B.q?'on':''}" data-act="cat" data-c="${k}">${l}</button>`).join(''); const on=$('bCats').querySelector('.on'); if(on) on.scrollIntoView({block:'nearest',inline:'center'}); }
-const tile = f => `<button class="tile" data-act="add" data-id="${f.id}">${ico(f.id)}${esc(f.name)}<small>${esc(f.serv)}</small></button>`;
+const tile = f => `<button class="tile" data-act="add" data-id="${esc(f.id)}">${ico(f.id)}${esc(f.name)}<small>${esc(f.serv)}</small></button>`;
 function renderGrid(){
   const g=$('bGrid'); let list;
   if (B.q){ const q=B.q; list=[...mineFoods(), ...FOODS].filter(f=>f.id!=='mystery' && f.name.toLowerCase().includes(q)).sort((a,b)=>a.name.toLowerCase().indexOf(q)-b.name.toLowerCase().indexOf(q));
@@ -552,15 +580,28 @@ function renderGrid(){
   list = B.cat==='recent' ? recents() : FOODS.filter(f=>f.g===B.cat && f.id!=='mystery');
   g.innerHTML = list.map(tile).join('');
 }
-function addToBuilder(list){
-  const m=curMeal(), s=B.sel!=null?m.items[B.sel]:null, host=s&&canHold(s)?s.k:null; let last=-1;
-  list.forEach(n=>{ last=addFood(m, n.id, n.q, n.tf||null, n.label, host); const f=F[n.id]; if (f.custom) m.items[last].cf={name:f.name,g:f.g,serv:f.serv,kcal:f.kcal,p:f.p,f:f.f,c:f.c,icon:f.spr}; });
-  if (sel>0) m.eaten=false;
-  if (host!=null && !isDrink(m.items[last])) B.hop=last; else { B.sel=last; B.hop=last; }
-  afterChange(); renderBuilder(); renderHud(); saveDay(sel); checkRewards();
+/* The op that adds a food, and where the item ended up (a new item, or servings added to one already there). */
+function addOp(slot, n, host){
+  const f=F[n.id], op={t:'add', slot, id:n.id, q:n.q, tf:n.tf||null, k:Rules.newK(day(sel)[slot])};
+  if (n.label) op.label=n.label; if (host!=null) op.into=host; if (f&&f.custom) op.cf=Rules.cfOf(f);
+  return op;
 }
-function mergeInto(target, src){ const map={};
-  [...src.items].sort((a,b)=>(a.in!=null)-(b.in!=null)).forEach(it=>{ if (!F[it.id]) return; const i=addFood(target, it.id, it.q, it.tf, it.label, it.in!=null?map[it.in]??null:null); const t=target.items[i]; if (it.cf) t.cf=it.cf; if (it.nv) t.nv=it.nv; map[it.k]=t.k; }); }
+function locate(m, op){
+  const i=m.items.findIndex(it=>it.k===op.k); if (i>=0) return i;
+  return m.items.findIndex(it=>it.id===op.id && (it.tf||null)===(op.tf||null) && (it.in??null)===(op.into??null) && !it.label);
+}
+function addToBuilder(list){
+  const m=curMeal(), s=B.sel!=null?m.items[B.sel]:null, host=s&&canHold(s)?s.k:null;
+  const ops=list.map(n=>addOp(B.slot,n,host)), d=act(sel, ...ops); if (!d) return;
+  const last=locate(d[B.slot], ops[ops.length-1]);
+  if (host!=null && !isDrink(d[B.slot].items[last])) B.hop=last; else { B.sel=last; B.hop=last; }
+  renderBuilder(); renderHud();
+}
+/* The op that puts a meal's items into another meal (a saved meal, a friend's meal, another day): they are added as the foods are now. */
+function mergeOp(slot, src, replace){
+  const items=src.items.map(({k,id,q,tf,label,in:host,cf,nv})=>({k,id,q,tf:tf||null,label,in:host,cf,nv}));
+  return {t:'merge', slot, items, ks:items.map(()=>Rules.newK(day(sel)[slot])), replace:!!replace};
+}
 
 /* Share: a picture to text, made from the same sprites */
 function shareCanvas(kind, slot){
@@ -603,12 +644,12 @@ function shareSheet(kind, slot){
 
 async function friendSheet(handle){
   openSheet(`<div class="s-head"><h2>@${esc(handle)}</h2><button class="chip soft" data-act="close">Close</button></div><div class="s-body"><div class="empty-note">Loading…</div></div>`, true);
-  let p; try { p=(await api('/people/'+encodeURIComponent(handle))).person; learnFoods(p.days); } catch(e){ $('sheet').querySelector('.s-body').innerHTML=`<div class="empty-note">${esc(e.message)}</div>`; return; }
-  const st=streakOf(p.days,0,'food',p.goals);
+  let p; try { p=(await api('/people/'+encodeURIComponent(handle)+'?today='+keyOf(0))).person; } catch(e){ $('sheet').querySelector('.s-body').innerHTML=`<div class="empty-note">${esc(e.message)}</div>`; return; }
+  const st=p.streaks?p.streaks.food:0;
   let cols=''; for (let o=-6;o<=0;o++){ const d=p.days[keyOf(o)]; cols+=`<div class="hcol"><span>${wd(o,2)}</span>${['breakfast','lunch','dinner'].map(s=>plate((d&&d[s])||blankMeal(),'',.7)).join('')}</div>`; }
   openSheet(`<div class="s-head"><h2>${esc(p.name)}</h2><button class="chip soft" data-act="close">Close</button></div><div class="s-body">
-   <div class="me-card">${ava(p.avatar)}<div><div class="big">${p.visible?st:'–'}<small> day food streak</small></div><div class="sub">@${esc(p.handle)} · ${p.followers} followers · ${p.following} following${p.visible?`<br>${STREAKS.slice(1).map(([k,,l])=>`${l} ${streakOf(p.days,0,k,p.goals)}`).join(' · ')}`:''}</div></div></div>
-   ${p.handle.toLowerCase()===ME.handle.toLowerCase()?'':`<button class="chip ${p.following?'soft':'go'}" style="justify-self:start" data-act="follow" data-who="${esc(p.handle)}" data-sheet="1">${p.following?'Following':'Follow'}</button>`}
+   <div class="me-card">${ava(p.avatar)}<div><div class="big">${p.visible?st:'–'}<small> day food streak</small></div><div class="sub">@${esc(p.handle)} · ${p.followers} followers · ${p.followingCount} following${p.visible?`<br>${STREAKS.slice(1).map(([k,,l])=>`${l} ${p.streaks?p.streaks[k]:0}`).join(' · ')}`:''}</div></div></div>
+   ${p.handle.toLowerCase()===ME.handle.toLowerCase()?'':`<button class="chip ${p.following?'soft':'go'}" style="justify-self:start" data-act="follow" data-who="${esc(p.handle)}" data-sheet="1">${p.pending?'Requested':p.following?'Following':'Follow'}</button>`}
    ${p.visible?`<div class="sec-h"><h2>This week</h2><span>breakfast · lunch · dinner</span></div><div class="hist">${cols}</div>`:`<div class="empty-note">${esc(p.name)} shares meals with followers. Follow to see them.</div>`}
    </div>`, true);
 }
@@ -617,29 +658,24 @@ function avatarSheet(){
   const groups=[['Fruit','fruit'],['Veg','veg'],['Grains','grain'],['Protein','protein'],['Dairy','dairy'],['Toppings','topping'],['Drinks','drink'],['Treats','treat']];
   openSheet(`<div class="s-head"><h2>Pick your food</h2><button class="chip soft" data-act="close">Done</button></div><div class="s-body">
     <p class="sub" style="margin:0">Any food can be you. It shows next to your streak and to your followers.</p>
-    ${groups.map(([l,g])=>`<div class="sec-h"><h2>${l}</h2></div><div class="av-grid">${FOODS.filter(f=>f.g===g&&f.id!=='mystery').map(f=>`<button class="${f.id===ME.avatar?'on':''}" data-act="setav" data-id="${f.id}" aria-label="${esc(f.name)}" title="${esc(f.name)}">${ico(f.id)}</button>`).join('')}</div>`).join('')}</div>`, true);
+    ${groups.map(([l,g])=>`<div class="sec-h"><h2>${l}</h2></div><div class="av-grid">${FOODS.filter(f=>f.g===g&&f.id!=='mystery').map(f=>`<button class="${f.id===ME.avatar?'on':''}" data-act="setav" data-id="${esc(f.id)}" aria-label="${esc(f.name)}" title="${esc(f.name)}">${ico(f.id)}</button>`).join('')}</div>`).join('')}</div>`, true);
 }
 
 /* ---------- Rewards ---------- */
-let snap=null;
-function before(){ snap={p:isPlanned(sel),c:isComplete(sel),o:sel}; }
-function afterChange(){
-  if (!snap || snap.o!==sel) return; const o=sel, p=isPlanned(o), c=isComplete(o);
-  const st=ME.state;
-  if (o===0 && c && !snap.c){
-    const s=streak(), patch={...st, best:Math.max(st.best||0,s)};
-    if (comeback()){ patch.comebacks=(st.comebacks||0)+1; celebrate('star','Comeback complete. Fresh streak started.'); }
-    else if (doneFor('all',day(0))) celebrate('star', `Everything done today. ${streak('all')}-day streak.`);
-    else celebrate('star', `Day complete. Streak: ${s} day${s===1?'':'s'}.`);
-    saveMe({state:patch});
-  } else if (p && !snap.p){
-    if (o>0 && !day(o).tokenGiven){ day(o).tokenGiven=true; const had=st.tokens||0; saveMe({state:{...st,tokens:Math.min(2,had+1)}}); celebrate('star', had<2?'Planned ahead. You earned a rest day.':'Planned ahead. Your rest days are full.'); }
-    else if (o<=0) celebrate('star','Fully planned. Now go enjoy it.');
-  }
-  snap={p,c,o};
-}
 let tt;
-function toast(icon, msg){ const t=$('toast'); t.innerHTML=(F[icon]?ico(icon):spr(icon))+`<span>${esc(msg)}</span>`; t.hidden=false; clearTimeout(tt); tt=setTimeout(()=>t.hidden=true, 2800); }
+function toast(icon, msg, ms=2800, undo=false){ const t=$('toast'); t.innerHTML=(F[icon]?ico(icon):spr(icon))+`<span style="flex:1">${esc(msg)}</span>`+(undo?`<button class="chip soft" data-act="undo" style="flex-shrink:0">Undo</button>`:''); t.hidden=false; clearTimeout(tt); tt=setTimeout(()=>t.hidden=true, ms); }
+/* Deleting something you made: it goes from the screen at once, but the server is only told after 6 seconds, so Undo is a real undo.
+   Starting another delete, or leaving the page, makes the earlier one final. */
+let UNDO=null;
+function deferDelete({icon='star', msg, hide, restore, commit}){
+  if (UNDO) UNDO.commit();
+  hide(); render();
+  const u={ done:false,
+    commit(){ if (u.done) return; u.done=true; clearTimeout(u.t); if (UNDO===u) UNDO=null; Promise.resolve(commit()).catch(()=>{ restore(); render(); toast('mystery','Couldn’t delete that. It’s back.'); }); },
+    undo(){ if (u.done) return; u.done=true; clearTimeout(u.t); UNDO=null; restore(); render(); $('toast').hidden=true; } };
+  UNDO=u; u.t=setTimeout(u.commit, 6000); toast(icon, msg, 6000, true);
+}
+addEventListener('pagehide', ()=>{ if (UNDO) UNDO.commit(); });
 function celebrate(icon, msg){
   toast(icon,msg);
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -650,9 +686,9 @@ function celebrate(icon, msg){
 
 /* ---------- Events ---------- */
 function addMealToDay(slot, src, who){
-  const d=day(sel); before();
+  const d=day(sel);
   const target=d[slot].items.length ? (SLOTS.find(([s])=>!d[s].items.length)||['snacks'])[0] : slot;
-  mergeInto(d[target], src); d[target].eaten=false; afterChange(); saveDay(sel);
+  if (!act(sel, mergeOp(target, src))) return;
   toast(F[who]?who:'star', `Added to your ${SL[target].toLowerCase()} ${whenLabel(keyOf(sel))}.`);
 }
 document.addEventListener('click', async e=>{
@@ -666,23 +702,25 @@ document.addEventListener('click', async e=>{
     case 'day': sel=+ds.o; render(); break;
     case 'week': wk+=+ds.d; sel+=7*+ds.d; render(); break;
     case 'thisweek': wk=0; sel=0; render(); break;
-    case 'open': before(); openBuilder(ds.slot); break;
-    case 'quickadd': { before(); const d=day(sel); const s=(SLOTS.find(([k])=>!d[k].items.length)||['snacks'])[0]; openBuilder(s); break; }
-    case 'eat': { if (sel>0){ toast('coffee','That one is still in the future.'); break; } before(); const m=day(sel)[ds.slot]; m.eaten=!m.eaten; afterChange(); saveDay(sel); render(); break; }
+    case 'open': openBuilder(ds.slot); break;
+    case 'quickadd': { const d=day(sel); const s=(SLOTS.find(([k])=>!d[k].items.length)||['snacks'])[0]; openBuilder(s); break; }
+    case 'eat': { if (sel>0){ toast('coffee','That one is still in the future.'); break; } act(sel,{t:'eaten', slot:ds.slot, v:!day(sel)[ds.slot].eaten}); render(); break; }
     case 'close': closeSheet(); break;
     case 'add': addToBuilder([{id:ds.id,q:1}]); break;
-    case 'addsaved': { const m=curMeal(); mergeInto(m, SAVED[+ds.i].m); B.sel=null; afterChange(); renderBuilder(); renderHud(); saveDay(sel); break; }
+    case 'addsaved': { if (act(sel, mergeOp(B.slot, SAVED[+ds.i].m))){ B.sel=null; renderBuilder(); renderHud(); } break; }
     case 'mystery': addToBuilder([{id:'mystery',q:1,label:B.q.replace(/^./,c=>c.toUpperCase()).slice(0,40)}]); $('bSearch').value=''; B.q=''; renderGrid(); break;
     case 'cat': B.cat=ds.c; B.q=''; $('bSearch').value=''; renderCats(); renderGrid(); break;
     case 'pick': B.sel = B.sel===+ds.i ? null : +ds.i; renderBuilder(); break;
     case 'desel': B.sel=null; renderBuilder(); break;
-    case 'qty': { const it=curMeal().items[B.sel]; it.q=Math.max(.5, it.q+(+ds.d)); renderBuilder(); renderHud(); saveDay(sel); break; }
-    case 'tf': { const m=curMeal(), it=m.items[B.sel]; it.tf=ds.t||null; if (!canHold(it)) release(m,it); renderBuilder(); renderHud(); saveDay(sel); break; }
-    case 'puton': { const m=curMeal(), it=m.items[B.sel]; if (ds.k==='') delete it.in; else it.in=+ds.k; renderBuilder(); saveDay(sel); break; }
-    case 'rm': { const m=curMeal(); release(m, m.items[B.sel]); m.items.splice(B.sel,1); if(!m.items.length) m.eaten=false; B.sel=null; renderBuilder(); renderHud(); saveDay(sel); break; }
-    case 'savemeal': { const m=curMeal(); const nm=m.items.filter(i=>!isDrink(i)&&!hostOf(m,i)).slice(0,2).map(it=>F[it.id].name).join(' & ')||'My meal';
+    case 'qty': { const it=curMeal().items[B.sel]; act(sel,{t:'qty', slot:B.slot, k:it.k, q:Math.max(.5, it.q+(+ds.d))}); renderBuilder(); renderHud(); break; }
+    case 'tf': { const it=curMeal().items[B.sel]; act(sel,{t:'tf', slot:B.slot, k:it.k, tf:ds.t||null}); renderBuilder(); renderHud(); break; }
+    case 'puton': { const it=curMeal().items[B.sel]; act(sel,{t:'puton', slot:B.slot, k:it.k, into:ds.k===''?null:+ds.k}); renderBuilder(); break; }
+    case 'rm': { const it=curMeal().items[B.sel]; act(sel,{t:'rm', slot:B.slot, k:it.k}); B.sel=null; renderBuilder(); renderHud(); break; }
+    case 'savemeal': { const m=curMeal(); const nm=m.items.filter(i=>!isDrink(i)&&!hostOf(m,i)).slice(0,2).map(it=>foodOfItem(it).name).join(' & ')||'My meal';
       const copy={items:m.items.map(i=>({...i}))}; const r=await api('/saved',{method:'POST',body:{name:nm,m:copy}}); SAVED.unshift({id:r.id,name:nm,m:copy}); B.saved=JSON.stringify(m.items); renderBuilder(); toast('star','Saved. Find it under Saved next time.'); break; }
-    case 'delsaved': { const s=SAVED[+ds.i]; await api('/saved/'+s.id,{method:'DELETE',body:{}}); SAVED.splice(+ds.i,1); render(); break; }
+    case 'delsaved': { const s=SAVED[+ds.i], at=+ds.i;
+      deferDelete({msg:`Deleted “${s.name}”.`, hide:()=>SAVED.splice(at,1), restore:()=>SAVED.splice(at,0,s), commit:()=>api('/saved/'+s.id,{method:'DELETE',body:{},keepalive:true})}); break; }
+    case 'undo': if (UNDO) UNDO.undo(); break;
     case 'share': shareSheet('meal', ds.slot); break;
     case 'shareday': shareSheet('day'); break;
     case 'nativeshare': { const blob=shareBlob||await new Promise(r=>$('shareImg')&&fetch($('shareImg').src).then(x=>x.blob()).then(r));
@@ -691,7 +729,7 @@ document.addEventListener('click', async e=>{
     case 'copyimg': { const fail=()=>{ el.textContent='Long-press the image'; };
       try { const blob=shareBlob||await (await fetch($('shareImg').src)).blob(); await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]); el.textContent='Copied'; } catch(err){ fail(); } break; }
     case 'copymcp': { try { await navigator.clipboard.writeText(location.origin+'/mcp'); toast('star','Copied. Paste it into your AI app’s connectors.'); } catch(e){ toast('mystery','Couldn’t copy. Select the address and copy it instead.'); } break; }
-    case 'delapp': { await api('/apps/'+ds.id,{method:'DELETE',body:{}}); APPS=APPS.filter(a=>a.id!==ds.id); toast('star','Disconnected. That app can’t use your account anymore.'); render(); break; }
+    case 'delapp': { const app=APPS.find(a=>a.id===ds.id); if (!confirm(`Disconnect ${app?app.name:'this app'}? It will stop working until you connect it again.`)) break; await api('/apps/'+ds.id,{method:'DELETE',body:{}}); APPS=APPS.filter(a=>a.id!==ds.id); toast('star','Disconnected. That app can’t use your account anymore.'); render(); break; }
     case 'vis': saveMe({state:{...ME.state,vis:ds.v}}); render(); break;
     case 'actlvl': saveMe({state:{...ME.state,act:ds.v}}); render(); break;
     case 'sex': saveMe({state:{...ME.state,sex:ds.v}}); render(); break;
@@ -700,9 +738,9 @@ document.addEventListener('click', async e=>{
     case 'cheer': { const p=FEED.items[+ds.i]; const r=await api('/cheer',{method:'POST',body:{handle:p.handle,date:p.date,slot:p.slot}}); p.cheered=r.cheered; p.cheers+=r.cheered?1:-1; render(); break; }
     case 'copy': { const p=FEED.items[+ds.i]; tab='today'; addMealToDay(p.slot, p.m, p.avatar); render(); break; }
     case 'friend': friendSheet(ds.who); break;
-    case 'follow': { const on=el.textContent.trim()!=='Following'; await api('/follow/'+encodeURIComponent(ds.who),{method:on?'POST':'DELETE',body:{}});
+    case 'follow': { const on=!['Following','Requested'].includes(el.textContent.trim()); const r=await api('/follow/'+encodeURIComponent(ds.who),{method:on?'POST':'DELETE',body:{}});
       COUNTS.following+=on?1:-1; FEED=null; if (PEOPLE_RESULTS){ const p=PEOPLE_RESULTS.find(x=>x.handle===ds.who); if (p) p.following=on; }
-      if (ds.sheet) friendSheet(ds.who); else render(); toast('cherries', on?`Following @${ds.who}.`:`Stopped following @${ds.who}.`); break; }
+      if (ds.sheet) friendSheet(ds.who); else render(); toast('cherries', on?(r.pending?`Asked to follow @${ds.who}. They’ll see your request.`:`Following @${ds.who}.`):`Stopped following @${ds.who}.`); break; }
     case 'goal': { const cur=ME.goals[ds.k]??GOALS0(ME.goals)[ds.k], before={bed:ME.goals.bed, wake:ME.goals.wake, move:ME.goals.move};
       if (ds.k==='bed'||ds.k==='wake') ME.goals[ds.k]=((cur+(+ds.d))%1440+1440)%1440;   // times wrap around midnight
       else { const [lo,hi]={kcal:[1200,6000], p:[40,400], move:[5,300]}[ds.k]; ME.goals[ds.k]=Math.max(lo, Math.min(hi, cur+(+ds.d))); }
@@ -725,7 +763,8 @@ document.addEventListener('click', async e=>{
       if (v!==x.name){ const r=await api('/saved/'+x.id,{method:'PATCH',body:{name:v}}); x.name=r.name; toast('star',`Renamed to ${r.name}.`); } closeSheet(); break; }
     case 'newfood': openFoodEditor({name:(ds.name||'').replace(/^./,c=>c.toUpperCase()), g:'treat', serv:'1 serving', kcal:'', p:'', c:'', f:'', icon:'dish:oO'}, B?'builder':'me'); break;
     case 'editfood': { const d=MINE.find(x=>x.id===+ds.id); openFoodEditor({...d}, 'me'); break; }
-    case 'delfood': { const d=MINE.find(x=>x.id===+ds.id); await api('/foods/'+d.id,{method:'DELETE',body:{}}); MINE=MINE.filter(x=>x!==d); toast('star',`Deleted ${d.name}.`); render(); break; }
+    case 'delfood': { const d=MINE.find(x=>x.id===+ds.id), at=MINE.indexOf(d);
+      deferDelete({msg:`Deleted ${d.name}. Days that used it keep their numbers.`, hide:()=>{ MINE=MINE.filter(x=>x!==d); }, restore:()=>{ MINE.splice(at,0,d); }, commit:()=>api('/foods/'+d.id,{method:'DELETE',body:{},keepalive:true})}); break; }
     case 'fg': EDIT.g=ds.g; readEditor(); renderFoodEditor(); break;
     case 'pickicon': readEditor(); openIconPicker(); break;
     case 'iconcolor': ICONCOLOR=ds.c; renderIconPicker(); break;
@@ -739,11 +778,29 @@ document.addEventListener('click', async e=>{
     case 'keepitem': await saveToMine(curMeal().items[B.sel]); break;
     case 'takefood': { const p=FEED.items[+ds.p], it=p.m.items[+ds.k]; addMealToDay(p.slot, {items:[{...it, in:undefined, k:1}]}, p.avatar); mealFoodsSheet(+ds.p); break; }
     case 'keepfood': { const p=FEED.items[+ds.p]; await saveToMine(p.m.items[+ds.k]); mealFoodsSheet(+ds.p); break; }
-    case 'savenut': { const it=curMeal().items[B.sel], v=readNut(); if (v) { it.nv=v; saveDay(sel); } openBuilder(B.slot,true); renderHud(); break; }
-    case 'resetnut': { delete curMeal().items[B.sel].nv; saveDay(sel); openBuilder(B.slot,true); renderHud(); break; }
+    case 'savenut': { const it=curMeal().items[B.sel], v=readNut(); if (v) act(sel,{t:'nv', slot:B.slot, k:it.k, v}); openBuilder(B.slot,true); renderHud(); break; }
+    case 'resetnut': { act(sel,{t:'nv', slot:B.slot, k:curMeal().items[B.sel].k, v:null}); openBuilder(B.slot,true); renderHud(); break; }
     case 'nutback': openBuilder(B.slot,true); break;
     case 'savename': { const v=$('nameInput').value.trim(); if (v){ saveMe({name:v.slice(0,40)}); } closeSheet(); break; }
-    case 'logout': await api('/logout',{method:'POST',body:{}}); ME=null; DAYS={}; SAVED=[]; FEED=null; closeSheetIfOpen(); authMode='login'; showAuth(); break;
+    case 'approve': { const v=ds.v==='true'; saveMe({state:{...ME.state, approve:v}}); render(); break; }
+    case 'account': accountSheet(); break;
+    case 'followers': await followersSheet(); break;
+    case 'fapprove': case 'fremove': case 'fblock': case 'funblock': {
+      const who=encodeURIComponent(ds.who);
+      if (ds.act==='fremove' && !confirm(`Remove @${ds.who} as a follower? They stop seeing your meals.`)) break;
+      if (ds.act==='fblock' && !confirm(`Block @${ds.who}? They stop following you and can’t see your meals or follow you again.`)) break;
+      await api(ds.act==='fapprove'?`/followers/${who}/approve`:ds.act==='fremove'?`/followers/${who}`:ds.act==='fblock'?`/followers/${who}/block`:`/blocks/${who}`, {method:ds.act==='fremove'||ds.act==='funblock'?'DELETE':'POST', body:{}});
+      await followersSheet(); try { const me=await api('/me'); COUNTS=me.counts; } catch(e){} break; }
+    case 'pwform': passwordSheet(); break;
+    case 'dopw': { const cur=$('pwCur').value, next=$('pwNew').value; $('pwErr').textContent='';
+      try { await api('/account/password',{method:'POST',body:{current:cur,next}}); accountSheet(); toast('star','Password changed. Your other devices were signed out.'); } catch(e){ $('pwErr').textContent=e.message; } break; }
+    case 'signoutothers': { const r=await api('/account/sign-out-others',{method:'POST',body:{}}); toast('star', r.signedOut?`Signed out of ${r.signedOut} other device${r.signedOut===1?'':'s'}.`:'No other devices were signed in.'); break; }
+    case 'exportdata': { const r=await fetch('/api/account/export',{credentials:'same-origin'}); if (!r.ok){ toast('mystery','Couldn’t download your data.'); break; }
+      const a=document.createElement('a'); a.href=URL.createObjectURL(await r.blob()); a.download='playwithfood-data.json'; document.body.append(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),5000); break; }
+    case 'delform': deleteAccountSheet(); break;
+    case 'dodelete': { $('delErr').textContent='';
+      try { await api('/account/delete',{method:'POST',body:{password:$('delPw').value}}); OPQ=[]; saveQueue(); STATUS=null; ME=null; DAYS={}; SAVED=[]; MINE=[]; FEED=null; closeSheetIfOpen(); authMode='signup'; showAuth('Your account is deleted.'); } catch(e){ $('delErr').textContent=e.message; } break; }
+    case 'logout': await flush(); await api('/logout',{method:'POST',body:{}}); OPQ=[]; saveQueue(); STATUS=null; ME=null; DAYS={}; SAVED=[]; FEED=null; closeSheetIfOpen(); authMode='login'; showAuth(); break;
   } } catch(err){ toast('mystery', err.message); }
 });
 /* ---------- Make your own food ---------- */
@@ -761,16 +818,19 @@ function renderFoodEditor(){
     <div class="field">Food group<div class="tfs">${GROUP_LABELS.map(([g,l])=>`<button class="tf ${e.g===g?'on':''}" data-act="fg" data-g="${g}">${l}</button>`).join('')}</div></div>
     <label class="field">Serving<input id="eServ" maxlength="30" value="${esc(e.serv||'')}" placeholder="1 serving"></label>
     <div class="share-btns">${numField('eKcal','Calories',e.kcal)}${numField('eP','Protein (g)',e.p)}${numField('eC','Carbs (g)',e.c)}${numField('eF','Fat (g)',e.f)}</div>
+    ${e.id?`<label class="check"><input type="checkbox" id="ePast"${e.past?' checked':''}> Also change past days that have this food<small>Normally days you already logged keep the numbers they had. Use this to fix a mistake.</small></label>`:''}
     <div class="auth-err" id="eErr" role="alert"></div>
     <button class="big-btn" data-act="savefood">${e.id?'Save food':EDIT_FROM==='builder'?'Save and add':'Save food'}</button></div>`, true);
 }
-function readEditor(){ if (!$('eName')) return; Object.assign(EDIT,{name:$('eName').value.trim(), serv:$('eServ').value.trim(), kcal:$('eKcal').value, p:$('eP').value, c:$('eC').value, f:$('eF').value}); }
+function readEditor(){ if (!$('eName')) return; if ($('ePast')) EDIT.past=$('ePast').checked; Object.assign(EDIT,{name:$('eName').value.trim(), serv:$('eServ').value.trim(), kcal:$('eKcal').value, p:$('eP').value, c:$('eC').value, f:$('eF').value}); }
 async function saveFoodEditor(){
   readEditor(); const e=EDIT;
   if (!e.name){ $('eErr').textContent='Give the food a name.'; return; }
   const body={name:e.name, g:e.g, serv:e.serv||'1 serving', kcal:+e.kcal||0, p:+e.p||0, c:+e.c||0, f:+e.f||0, icon:e.icon};
+  if (e.id && e.past) body.updatePast=true;
   const r = e.id ? await api('/foods/'+e.id,{method:'PUT',body}) : await api('/foods',{method:'POST',body});
   const d=r.food; MINE=[d, ...MINE.filter(x=>x.id!==d.id)]; const id=registerMine(d);
+  if (r.updated) await refresh();
   if (EDIT_FROM==='builder'){ openBuilder(B.slot,true); B.q=''; addToBuilder([{id,q:1}]); renderGrid(); toast('star',`Made ${d.name}.`); }
   else { closeSheet(); toast('star', e.id?`Saved ${d.name}.`:`Made ${d.name}. Find it under My foods.`); }
 }
@@ -785,7 +845,7 @@ function renderIconPicker(){
     <div class="sec-h"><h2>Foods</h2></div><div class="av-grid">${LIB_FOOD_ICONS.map(cell).join('')}</div></div>`, true);
 }
 function openNutritionEditor(){
-  const it=curMeal().items[B.sel], f=F[it.id], v=it.nv||f;
+  const it=curMeal().items[B.sel], f=foodOfItem(it), v=it.nv||f;
   openSheet(`<div class="s-head"><h2>${esc(itemName(it))}</h2><button class="chip soft" data-act="nutback">Back</button></div><div class="s-body">
     <p class="sub" style="margin:0">Per ${esc(f.serv)}. This changes it for this meal only.${f.custom?' To change it everywhere, edit the food under My foods.':''}</p>
     <div class="share-btns">${numField('nKcal','Calories',Math.round(v.kcal))}${numField('nP','Protein (g)',v.p)}${numField('nC','Carbs (g)',v.c)}${numField('nF','Fat (g)',v.f)}</div>
@@ -795,9 +855,9 @@ function readNut(){ const g=id=>Math.max(0,Math.min(5000,+$(id).value||0)); retu
 
 /* A friend's meal: take any one food, or keep it in My foods with its nutrition and icon. */
 function perServing(it){ const n=nut([{...it, q:1}]); return {kcal:Math.round(n.kcal), p:Math.round(n.p*10)/10, c:Math.round(n.c*10)/10, f:Math.round(n.f*10)/10}; }
-function iconOfItem(it){ const f=F[it.id]; if (f.form==='bowl') return 'mound:'+f.col; return resolve(it).sid; }
+function iconOfItem(it){ const f=foodOfItem(it); if (f.form==='bowl') return 'mound:'+f.col; return resolve(it).sid; }
 async function saveToMine(it){
-  const f=F[it.id], name=itemName(it).slice(0,40);
+  const f=foodOfItem(it), name=itemName(it).slice(0,40);
   if (MINE.some(d=>d.name.toLowerCase()===name.toLowerCase())) { toast('star', `${name} is already in My foods.`); return; }
   const r=await api('/foods',{method:'POST',body:{name, g:f.g, serv:f.serv, ...perServing(it), icon:iconOfItem(it)}});
   MINE=[r.food, ...MINE]; registerMine(r.food); toast('star', `Saved ${name} to My foods.`);
@@ -805,7 +865,7 @@ async function saveToMine(it){
 function mealFoodsSheet(idx){
   const p=FEED.items[idx], m=p.m;
   const row=(it,i,host)=>{ const n=perServing(it); const kept=MINE.some(d=>d.name.toLowerCase()===itemName(it).toLowerCase());
-    return `<div class="saved"><span class="plbox" style="width:36px">${ico(it.id,it.tf)}</span><div><b>${esc(itemName(it))}</b><small>${host?`on ${esc(itemName(host).toLowerCase())} · `:''}${fmt(n.kcal)} cal · ${n.p}g P · ${n.c}g C · ${n.f}g F per ${esc(F[it.id].serv)}</small></div>
+    return `<div class="saved"><span class="plbox" style="width:36px">${icoOf(it)}</span><div><b>${esc(itemName(it))}</b><small>${host?`on ${esc(itemName(host).toLowerCase())} · `:''}${fmt(n.kcal)} cal · ${n.p}g P · ${n.c}g C · ${n.f}g F per ${esc(F[it.id].serv)}</small></div>
       <button class="chip soft" data-act="takefood" data-p="${idx}" data-k="${i}">Add</button><button class="chip ${kept?'soft':''}" data-act="keepfood" data-p="${idx}" data-k="${i}" ${kept?'disabled':''}>${kept?'Saved':'Save'}</button></div>`; };
   let rows=''; m.items.forEach((it,i)=>{ if (hostOf(m,it)) return; rows+=row(it,i); kidsOf(m,it).forEach(o=>{ rows+=row(o.it,o.i,it); }); });
   openSheet(`<div class="s-head"><h2>${esc(p.name)}’s ${SL[p.slot].toLowerCase()}</h2><button class="chip soft" data-act="close">Close</button></div><div class="s-body">
@@ -827,13 +887,15 @@ function renameSheet(){
 }
 $('scrim').addEventListener('click', closeSheet);
 document.addEventListener('keydown', e=>{ if(e.key==='Escape' && !$('sheet').hidden) closeSheet(); });
+/* A meal card is reachable with the keyboard: Enter or Space on the card itself opens it (its own buttons already work). */
+document.addEventListener('keydown', e=>{ if ((e.key==='Enter'||e.key===' ') && e.target.matches && e.target.matches('.meal[data-act=open]')){ e.preventDefault(); e.target.click(); } });
 
 /* Swipe a meal card right to check it off */
 let sw=null;
 $('view').addEventListener('pointerdown', e=>{ const m=e.target.closest('.meal:not(.empty)'); if(!m) return; sw={m,x:e.clientX,y:e.clientY}; });
 $('view').addEventListener('pointermove', e=>{ if(!sw) return; const dx=e.clientX-sw.x; if (dx>0 && Math.abs(e.clientY-sw.y)<30) sw.m.style.transform=`translateX(${Math.min(dx,90)}px)`; });
 $('view').addEventListener('pointerup', e=>{ if(!sw) return; const dx=e.clientX-sw.x, m=sw.m; m.style.transform=''; sw=null;
-  if (dx>70){ m.dataset.swiped='1'; if (sel>0){ toast('coffee','That one is still in the future.'); return; } before(); day(sel)[m.dataset.slot].eaten=true; afterChange(); saveDay(sel); render(); } });
+  if (dx>70){ m.dataset.swiped='1'; if (sel>0){ toast('coffee','That one is still in the future.'); return; } act(sel,{t:'eaten', slot:m.dataset.slot, v:true}); render(); } });
 $('view').addEventListener('pointercancel', ()=>{ if(sw){ sw.m.style.transform=''; sw=null; } });
 
 /* Days roll over at midnight: refresh if the page stays open overnight. */
@@ -842,12 +904,15 @@ document.addEventListener('visibilitychange', ()=>{ if (!document.hidden && ME &
 /* Coming back to the app picks up changes made elsewhere (another device, or an AI app through /mcp). */
 let refreshing=false;
 async function refresh(){
-  if (refreshing || B || Object.keys(saveTimers).some(k=>saveTimers[k])) return; refreshing=true;
+  if (refreshing || B || pendingWork() || meTimer) return; refreshing=true;
   try {
-    const [d,s,f]=await Promise.all([api(`/days?from=${keyOf(-70)}&to=${keyOf(7)}`), api('/saved'), api('/foods'), loadCatalog()]);
+    const from=Math.max(-390,Math.min(-70,LOADED.from)), to=Math.max(7,LOADED.to); // everything paged in so far, not just the last 70 days
+    const [d,s,f]=await Promise.all([api(`/days?from=${keyOf(from)}&to=${keyOf(to)}`), api('/saved'), api('/foods'), loadCatalog()]);
     if (B) return;
+    LOADED={from,to};
     MINE=f.foods; MINE.forEach(registerMine); DAYS=d.days; SAVED=s.saved; learnFoods(DAYS); SAVED.forEach(x=>learnFoods(x.m));
     APPS=null; if ($('sheet').hidden) render();
+    await settleNow();
   } catch(e){} finally { refreshing=false; }
 }
 
@@ -857,7 +922,7 @@ async function refresh(){
 if ('serviceWorker' in navigator){
   const hadWorker=!!navigator.serviceWorker.controller; let reloading=false;
   const reloadWhenIdle=()=>{ if (reloading) return;
-    if (!$('sheet').hidden || B || Object.values(saveTimers).some(Boolean) || meTimer) return void setTimeout(reloadWhenIdle, 2000);
+    if (!$('sheet').hidden || B || pendingWork() || meTimer) return void setTimeout(reloadWhenIdle, 2000);
     reloading=true; location.reload(); };
   navigator.serviceWorker.addEventListener('controllerchange', ()=>{ if (hadWorker) reloadWhenIdle(); });
   navigator.serviceWorker.register('/sw.js').then(reg=>{

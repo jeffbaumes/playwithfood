@@ -1,7 +1,11 @@
 // Play With Food API: a single Worker serving /api/* in front of static assets.
 // Storage is D1. Auth is handle + password (PBKDF2) with an HttpOnly session cookie.
 
-import { COOKIE, SESSION_DAYS, PBKDF2_ITER, DATE_RE, HANDLE_RE, SLOTS, enc, now, json, fail, b64, unb64, sha256, hashPassword, sameBytes, cookieValue, sessionCookie, startSession, currentUser, publicUser, ownUser, goalsOf, applyGoals, visOf, readJSON, cleanText, isoDaysAgo, checkLogin, validDay, cleanDay, emptyDay, canSee, FOOD_GROUPS, cleanFood } from './lib.js';
+import { UserError, COOKIE, SESSION_DAYS, PBKDF2_ITER, DATE_RE, HANDLE_RE, SLOTS, enc, now, json, fail, b64, unb64, sha256, hashPassword, sameBytes, cookieValue, sessionCookie, startSession, currentUser, publicUser, ownUser, goalsOf, applyGoals, visOf, readJSON, cleanText, isoDaysAgo, checkLogin, validDay, cleanDay, cleanMeal, ItemError, emptyDay, canSee, FOOD_GROUPS, cleanFood } from './lib.js';
+import { addressOf, checkLimit, countTry, listFollowers, approveFollower, removeFollower, blockPerson, followPerson, changePassword, signOutOthers, exportData, deleteAccount, sweepIfDue } from './account.js';
+import { RuleError, needsBackfill, doneFor, goalsAt, REST_KEY, EARNED_KEY } from '../public/shared.js';
+import { readDays, changeDay, applyOps, foodCtx, updatePastDays, MAX_DAY_BYTES } from './days.js';
+import { settle, streaksNow, localToday } from './progress.js';
 import { oauth, OAUTH_PATHS } from './oauth.js';
 import { mcp } from './mcp.js';
 import { catalogRoute, CatalogError } from './catalogdb.js';
@@ -9,6 +13,7 @@ import { catalogRoute, CatalogError } from './catalogdb.js';
 /* ---------- Handlers ---------- */
 
 async function signup(req, env) {
+  await checkLimit(env, req, 'signup');
   const body = await readJSON(req);
   const handle = cleanText(body.handle, 20).toLowerCase();
   const name = cleanText(body.name, 40) || handle;
@@ -19,19 +24,21 @@ async function signup(req, env) {
   if (password.length > 200) return fail('That password is too long.');
   const exists = await env.DB.prepare('SELECT 1 FROM users WHERE handle = ?').bind(handle).first();
   if (exists) return fail('That handle is taken. Try another.', 409);
+  await countTry(env, req, 'signup');
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const hash = await hashPassword(password, salt);
   const res = await env.DB.prepare(
-    'INSERT INTO users (handle, name, pw_hash, pw_salt, avatar, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-  ).bind(handle, name, b64(hash), b64(salt), avatar, now()).run();
+    'INSERT INTO users (handle, name, pw_hash, pw_salt, pw_iter, avatar, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).bind(handle, name, b64(hash), b64(salt), PBKDF2_ITER, avatar, now()).run();
   const user = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(res.meta.last_row_id).first();
   return json({ user: ownUser(user) }, 201, { 'set-cookie': await startSession(env, user.id) });
 }
 
 async function login(req, env) {
+  await checkLimit(env, req, 'login');
   const body = await readJSON(req);
   const r = await checkLogin(env, body.handle, body.password);
-  if (r.error) return fail(r.error, r.status);
+  if (r.error) { if (r.status === 401) await countTry(env, req, 'login'); return fail(r.error, r.status); }
   await env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND expires_at < ?').bind(r.user.id, now()).run();
   return json({ user: ownUser(r.user) }, 200, { 'set-cookie': await startSession(env, r.user.id) });
 }
@@ -54,16 +61,13 @@ async function updateMe(req, env, me) {
   if (body.state) {
     const s = body.state;
     if (['me', 'followers', 'public'].includes(s.vis)) state.vis = s.vis;
-    for (const k of ['tokens', 'tokensSleep', 'tokensMove', 'best', 'bestSleep', 'bestMove', 'bestAll', 'comebacks']) {
-      if (Number.isInteger(s[k]) && s[k] >= 0 && s[k] < 100000) state[k] = s[k];
-    }
-    for (const k of ['tokens', 'tokensSleep', 'tokensMove']) if (state[k] !== undefined) state[k] = Math.min(2, state[k]);
+    if (typeof s.approve === 'boolean') state.approve = s.approve; // new followers wait for your OK
+    // Rest days, best streaks, comebacks and badges belong to the server (see progress.js); anything the app sends for them is ignored.
     // Body details for the level-off weight on the day view. Private: only ownUser() returns state.
     if (Number.isInteger(s.height) && s.height >= 48 && s.height <= 90) state.height = s.height; // inches
     if (Number.isInteger(s.age) && s.age >= 13 && s.age <= 100) state.age = s.age;
     if (['m', 'f'].includes(s.sex)) state.sex = s.sex;
     if (['low', 'some', 'lots'].includes(s.act)) state.act = s.act;
-    if (Array.isArray(s.badges)) state.badges = [...new Set(s.badges.filter((b) => typeof b === 'string' && /^[a-z0-9]{1,20}$/.test(b)))].slice(0, 50);
   }
   await env.DB.prepare('UPDATE users SET name = ?, avatar = ?, goals = ?, state = ? WHERE id = ?')
     .bind(name, avatar, JSON.stringify(goals), JSON.stringify(state), me.id).run();
@@ -73,7 +77,7 @@ async function updateMe(req, env, me) {
 
 async function myCounts(env, id) {
   const r = await env.DB.prepare(
-    'SELECT (SELECT COUNT(*) FROM follows WHERE follower_id = ?1) AS following, (SELECT COUNT(*) FROM follows WHERE followee_id = ?1) AS followers'
+    'SELECT (SELECT COUNT(*) FROM follows WHERE follower_id = ?1) AS following, (SELECT COUNT(*) FROM follows WHERE followee_id = ?1 AND status = \'ok\') AS followers, (SELECT COUNT(*) FROM follows WHERE followee_id = ?1 AND status = \'pending\') AS requests'
   ).bind(id).first();
   return r;
 }
@@ -81,27 +85,46 @@ async function myCounts(env, id) {
 async function getDays(url, env, userId) {
   const from = url.searchParams.get('from'), to = url.searchParams.get('to');
   if (!DATE_RE.test(from || '') || !DATE_RE.test(to || '')) return fail('Use from and to dates like 2026-01-31.');
-  const { results } = await env.DB.prepare(
-    'SELECT date, data FROM days WHERE user_id = ? AND date >= ? AND date <= ? ORDER BY date LIMIT 400'
-  ).bind(userId, from, to).all();
-  const days = {};
-  for (const r of results) days[r.date] = JSON.parse(r.data);
-  return json({ days });
+  return json({ days: await readDays(env, userId, from, to) });
 }
 
+/* Flags the server owns (rest days and the rewards for them). An older copy of the app still sends them; they are ignored. */
+const SERVER_FLAGS = [...Object.values(REST_KEY), ...Object.values(EARNED_KEY), 'tokenGiven'];
+
+/* The old way: the app sends the whole day. Kept so installed copies keep working until they update; the new app sends small changes. */
 async function putDay(req, env, me, date) {
   if (!DATE_RE.test(date)) return fail('That date isn’t valid.');
-  const body = await readJSON(req, 48 * 1024);
+  const body = await readJSON(req, MAX_DAY_BYTES);
   if (!validDay(body.data)) return fail('That day doesn’t look right.');
-  const data = cleanDay(body.data);
-  if (emptyDay(data)) {
-    await env.DB.prepare('DELETE FROM days WHERE user_id = ? AND date = ?').bind(me.id, date).run();
-  } else {
-    await env.DB.prepare(
-      'INSERT INTO days (user_id, date, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, date) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at'
-    ).bind(me.id, date, JSON.stringify(data), now()).run();
-  }
+  const incoming = cleanDay(body.data);
+  for (const k of SERVER_FLAGS) delete incoming[k];
+  await changeDay(env, me.id, date, (d) => {
+    const keep = Object.fromEntries(SERVER_FLAGS.filter((k) => d[k]).map((k) => [k, d[k]]));
+    for (const k of Object.keys(d)) delete d[k];
+    Object.assign(d, incoming, keep);
+  });
   return json({ ok: true });
+}
+
+/* The new way: a change is a few small ops, applied to the stored day by the same code the app ran. */
+async function postChange(req, env, me, date) {
+  if (!DATE_RE.test(date) || Number.isNaN(Date.parse(date + 'T12:00:00Z'))) return fail('That date isn’t valid.');
+  const body = await readJSON(req, 64 * 1024);
+  const today = localToday(body.today);
+  if (!Array.isArray(body.ops) || !body.ops.length || body.ops.length > 40) return fail('Send between 1 and 40 changes.');
+  if (body.id !== undefined && !/^[A-Za-z0-9_-]{8,40}$/.test(String(body.id))) return fail('That change id isn’t valid.');
+  const ctx = { ...(await foodCtx(env, me.id)), date, today };
+  const r = await changeDay(env, me.id, date, applyOps(body.ops, ctx), { changeId: body.id });
+  const g = goalsAt(goalsOf(me), date), became = {};
+  if (date === today && !r.duplicate) for (const k of ['food', 'sleep', 'move', 'all']) became[k] = !doneFor(k, r.before, g) && doneFor(k, r.day, g);
+  const out = await settle(env, me, today, { became });
+  const days = { ...out.days, [date]: r.day };
+  return json({ day: days[date], days, status: out.status, events: out.events });
+}
+async function postSettle(req, env, me) {
+  const body = await readJSON(req);
+  const out = await settle(env, me, localToday(body.today));
+  return json(out);
 }
 
 async function listSaved(env, me) {
@@ -112,8 +135,10 @@ async function addSaved(req, env, me) {
   const body = await readJSON(req, 24 * 1024);
   const name = cleanText(body.name, 60) || 'My meal';
   if (!body.m || !Array.isArray(body.m.items)) return fail('That meal doesn’t look right.');
+  let meal;
+  try { meal = cleanMeal(body.m); } catch (e) { if (e instanceof ItemError) return fail(e.message); throw e; }
   const res = await env.DB.prepare('INSERT INTO saved (user_id, name, data, created_at) VALUES (?, ?, ?, ?)')
-    .bind(me.id, name, JSON.stringify({ items: body.m.items }), now()).run();
+    .bind(me.id, name, JSON.stringify({ items: meal.items }), now()).run();
   return json({ id: res.meta.last_row_id }, 201);
 }
 
@@ -126,28 +151,21 @@ async function searchPeople(url, env, me) {
   return json({ people: results.map((r) => ({ ...r, following: !!r.following })) });
 }
 
-async function getPerson(env, me, handle) {
+async function getPerson(url, env, me, handle) {
   const owner = await env.DB.prepare('SELECT * FROM users WHERE handle = ?').bind(handle).first();
   if (!owner) return fail('No one has that handle.', 404);
   const counts = await myCounts(env, owner.id);
-  const following = !!(await env.DB.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ?').bind(me.id, owner.id).first());
+  const mineRow = await env.DB.prepare('SELECT status FROM follows WHERE follower_id = ? AND followee_id = ?').bind(me.id, owner.id).first();
+  const following = !!mineRow, pending = !!mineRow && mineRow.status === 'pending';
   const visible = await canSee(env, me, owner);
-  let days = {};
+  const today = localToday(url.searchParams.get('today'));
+  let days = {}, streaks = null;
   if (visible) {
-    const { results } = await env.DB.prepare('SELECT date, data FROM days WHERE user_id = ? AND date >= ? ORDER BY date').bind(owner.id, isoDaysAgo(70)).all();
-    for (const r of results) days[r.date] = JSON.parse(r.data);
+    days = await readDays(env, owner.id, isoDaysAgo(70), '9999-12-31');
+    streaks = await streaksNow(env, owner, today); // from the full history, the same numbers the owner sees
   }
   const st = JSON.parse(owner.state), g = goalsOf(owner);
-  return json({ person: { ...publicUser(owner), ...counts, following, visible, days, goals: { bed: g.bed, wake: g.wake, sleep: g.sleep, move: g.move, hist: g.hist }, best: st.best || 0 } });
-}
-
-async function follow(env, me, handle, on) {
-  const other = await env.DB.prepare('SELECT id FROM users WHERE handle = ?').bind(handle).first();
-  if (!other) return fail('No one has that handle.', 404);
-  if (other.id === me.id) return fail('You can’t follow yourself.');
-  if (on) await env.DB.prepare('INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)').bind(me.id, other.id, now()).run();
-  else await env.DB.prepare('DELETE FROM follows WHERE follower_id = ? AND followee_id = ?').bind(me.id, other.id).run();
-  return json({ ok: true, following: on });
+  return json({ person: { ...publicUser(owner), ...counts, following, followingCount: counts.following, pending, visible, days, streaks, goals: { bed: g.bed, wake: g.wake, sleep: g.sleep, move: g.move, hist: g.hist }, best: st.best || 0 } });
 }
 
 async function feed(env, me) {
@@ -155,7 +173,8 @@ async function feed(env, me) {
   const { results } = await env.DB.prepare(
     `SELECT u.id AS uid, u.handle, u.name, u.avatar, d.date, d.data, d.updated_at
      FROM follows f JOIN users u ON u.id = f.followee_id JOIN days d ON d.user_id = u.id
-     WHERE f.follower_id = ? AND d.date >= ? AND COALESCE(json_extract(u.state, '$.vis'), 'followers') != 'me'
+     WHERE f.follower_id = ? AND f.status = 'ok' AND d.date >= ? AND COALESCE(json_extract(u.state, '$.vis'), 'followers') != 'me'
+       AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = u.id AND b.blocked_id = f.follower_id)
      ORDER BY d.updated_at DESC LIMIT 60`
   ).bind(me.id, since).all();
   const owners = [...new Set(results.map((r) => r.uid))];
@@ -169,7 +188,8 @@ async function feed(env, me) {
   }
   const items = [];
   for (const r of results) {
-    const day = JSON.parse(r.data);
+    let day = JSON.parse(r.data);
+    if (needsBackfill(day)) day = (await readDays(env, r.uid, r.date, r.date))[r.date] || day; // saved before meals kept food details
     for (const slot of SLOTS) {
       const m = day[slot];
       if (!m || !m.items || !m.items.length) continue;
@@ -178,7 +198,7 @@ async function feed(env, me) {
     }
   }
   const { results: back } = await env.DB.prepare(
-    `SELECT u.handle FROM follows f JOIN users u ON u.id = f.followee_id WHERE f.follower_id = ? ORDER BY u.handle`
+    `SELECT u.handle FROM follows f JOIN users u ON u.id = f.followee_id WHERE f.follower_id = ? AND f.status = 'ok' ORDER BY u.handle`
   ).bind(me.id).all();
   return json({ items, following: back.map((r) => r.handle) });
 }
@@ -211,11 +231,13 @@ async function listFoods(env, me) {
   return json({ foods: results.map((r) => ({ id: r.id, ...JSON.parse(r.data) })) });
 }
 async function saveFood(req, env, me, id) {
-  const food = cleanFood(await readJSON(req));
+  const body = await readJSON(req);
+  const food = cleanFood(body);
   if (id) {
     const r = await env.DB.prepare('UPDATE custom_foods SET data = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(JSON.stringify(food), now(), id, me.id).run();
     if (!r.meta.changes) return fail('That food couldn’t be found.', 404);
-    return json({ food: { id, ...food } });
+    const updated = body.updatePast === true ? await updatePastDays(env, me.id, id, food) : 0;
+    return json({ food: { id, ...food }, updated });
   }
   const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM custom_foods WHERE user_id = ?').bind(me.id).first();
   if (count.n >= 300) return fail('You’ve made 300 foods. Delete some to make room.');
@@ -245,6 +267,8 @@ async function api(req, env, url) {
   if (p === '/api/days' && m === 'GET') return getDays(url, env, me.id);
   let r;
   if ((r = p.match(/^\/api\/days\/([\d-]+)$/)) && m === 'PUT') return putDay(req, env, me, r[1]);
+  if ((r = p.match(/^\/api\/days\/([\d-]+)\/changes$/)) && m === 'POST') return postChange(req, env, me, r[1]);
+  if (p === '/api/settle' && m === 'POST') return postSettle(req, env, me);
   if (p === '/api/saved' && m === 'GET') return listSaved(env, me);
   if (p === '/api/saved' && m === 'POST') return addSaved(req, env, me);
   if ((r = p.match(/^\/api\/saved\/(\d+)$/)) && m === 'PATCH') {
@@ -259,11 +283,22 @@ async function api(req, env, url) {
     return json({ ok: true });
   }
   if (p === '/api/people' && m === 'GET') return searchPeople(url, env, me);
-  if ((r = p.match(/^\/api\/people\/([a-z0-9_]{3,20})$/i)) && m === 'GET') return getPerson(env, me, r[1]);
+  if ((r = p.match(/^\/api\/people\/([a-z0-9_]{3,20})$/i)) && m === 'GET') return getPerson(url, env, me, r[1]);
   if ((r = p.match(/^\/api\/follow\/([a-z0-9_]{3,20})$/i))) {
-    if (m === 'POST') return follow(env, me, r[1], true);
-    if (m === 'DELETE') return follow(env, me, r[1], false);
+    if (m === 'POST') return followPerson(env, me, r[1], true);
+    if (m === 'DELETE') return followPerson(env, me, r[1], false);
   }
+  if (p === '/api/followers' && m === 'GET') return listFollowers(env, me);
+  if ((r = p.match(/^\/api\/followers\/([a-z0-9_]{3,20})(\/approve|\/block)?$/i))) {
+    if (m === 'POST' && r[2] === '/approve') return approveFollower(env, me, r[1]);
+    if (m === 'POST' && r[2] === '/block') return blockPerson(env, me, r[1], true);
+    if (m === 'DELETE' && !r[2]) return removeFollower(env, me, r[1]);
+  }
+  if ((r = p.match(/^\/api\/blocks\/([a-z0-9_]{3,20})$/i)) && m === 'DELETE') return blockPerson(env, me, r[1], false);
+  if (p === '/api/account/password' && m === 'POST') return changePassword(req, env, me);
+  if (p === '/api/account/sign-out-others' && m === 'POST') return signOutOthers(req, env, me);
+  if (p === '/api/account/export' && m === 'GET') return exportData(env, me);
+  if (p === '/api/account/delete' && m === 'POST') return deleteAccount(req, env, me);
   if (p === '/api/feed' && m === 'GET') return feed(env, me);
   if (p === '/api/foods' && m === 'GET') return listFoods(env, me);
   if (p === '/api/foods' && m === 'POST') return saveFood(req, env, me);
@@ -295,9 +330,9 @@ async function api(req, env, url) {
 let swCache = { at: 0, body: '' };
 async function serviceWorker(env, url) {
   if (!swCache.body || now() - swCache.at > 30000) {
-    const paths = ['/', '/app.js', '/sprites.js', '/manifest.json', '/sw-src.js'];
+    const paths = ['/', '/boot.js', '/shared.js', '/app.js', '/sprites.js', '/manifest.json', '/sw-src.js'];
     const bodies = await Promise.all(paths.map(async (p) => (await env.ASSETS.fetch(new Request(new URL(p, url)))).text()));
-    swCache = { at: now(), body: `const BUILD = '${(await sha256(bodies.join('\0'))).slice(0, 16)}';\n` + bodies[4] };
+    swCache = { at: now(), body: `const BUILD = '${(await sha256(bodies.join('\0'))).slice(0, 16)}';\n` + bodies[bodies.length - 1] };
   }
   return new Response(swCache.body, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'service-worker-allowed': '/', 'x-content-type-options': 'nosniff' } });
 }
@@ -319,11 +354,12 @@ export default {
     }
     if (url.pathname.startsWith('/api/')) {
       try {
+        await sweepIfDue(env).catch((e) => console.error('sweep', e));
         return await api(req, env, url);
       } catch (err) {
-        const userFacing = /^(Give|Pick|Request|That|Use)/.test(err.message || '');
+        const userFacing = err instanceof UserError || err instanceof RuleError || err instanceof CatalogError;
         if (!userFacing) console.error(err);
-        return fail(userFacing ? err.message : 'Something went wrong. Try again.', userFacing ? 400 : 500);
+        return fail(userFacing ? err.message : 'Something went wrong. Try again.', err instanceof RuleError ? 422 : err instanceof UserError ? err.status : userFacing ? 400 : 500);
       }
     }
     return env.ASSETS.fetch(req);

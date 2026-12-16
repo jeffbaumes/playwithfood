@@ -2,6 +2,7 @@
 // Dynamic client registration, authorization code with PKCE (S256), refresh-token rotation.
 // Clients are public (no secret); tokens and codes are stored only as SHA-256 hashes.
 
+import { checkLimit, countTry } from './account.js';
 import { json, now, sha256, randomToken, cookieValue, currentUser, checkLogin, startSession, cleanText, COOKIE } from './lib.js';
 
 const CODE_MS = 5 * 60 * 1000;
@@ -80,7 +81,7 @@ const PARAMS = ['response_type', 'client_id', 'redirect_uri', 'code_challenge', 
 
 function page(title, body, status = 200) {
   return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)} · Play With Food</title>
 <style>
 :root{--bg:#fbf3e4;--card:#fffaf1;--ink:#4a3428;--soft:#8a6f5c;--line:#ead9bf;--accent:#e9785a;--accent-ink:#fff}
@@ -124,7 +125,15 @@ function consentPage(p, client, me, csrf, error) {
   return page('Connect an app', `
     <h1>Let ${esc(client.name)} use your account?</h1>
     <p>It will send you back to <b>${esc(host)}</b>. If you allow it, it can:</p>
-    <ul><li>See and change your meals, saved meals and your foods</li><li>Mark meals as eaten</li><li>See friends’ meals and cheer them</li></ul>
+    <ul>
+      <li>See and change your meals, saved meals and the foods you made</li>
+      <li>Mark meals as eaten</li>
+      <li>See and log your sleep and exercise, and see your streaks</li>
+      <li>Change your goals (calories, protein, bedtime, wake-up time and exercise)</li>
+      <li>See your friends’ meals and cheer them</li>
+      ${me && me.is_admin ? '<li>Because you’re an admin: change the shared food catalog that everyone uses</li>' : !me ? '<li>If your account is an admin: change the shared food catalog that everyone uses</li>' : ''}
+    </ul>
+    <p style="font-size:14px">It can’t change your password, follow or block people for you, or delete your account. You can disconnect it any time from the Me tab.</p>
     ${error ? `<div class="err">${esc(error)}</div>` : ''}
     <form method="post" action="/oauth/authorize">${hidden}<input type="hidden" name="csrf" value="${esc(csrf)}">
     ${who}
@@ -153,8 +162,9 @@ async function authorize(req, env, url) {
 
   let me = null, setCookie = null;
   if (p.handle != null) {
+    try { await checkLimit(env, req, 'login'); } catch (e) { return consentPage(p, client, null, '', e.message); }
     const r = await checkLogin(env, p.handle, p.password);
-    if (r.error) return consentPage(p, client, null, '', r.error);
+    if (r.error) { if (r.status === 401) await countTry(env, req, 'login'); return consentPage(p, client, null, '', r.error); }
     me = r.user; setCookie = await startSession(env, me.id);
   } else {
     me = await currentUser(req, env);
