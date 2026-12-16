@@ -1,6 +1,8 @@
 /* Back up the live D1 database as SQL (schema, then every row), since `flint d1 export` currently writes an empty dump.
    node scripts/backup-db.mjs <file>   The file holds real user data: keep it out of the repo. */
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+if (!process.argv[2]) { console.error('Usage: node scripts/backup-db.mjs <file>'); process.exit(1); }
 const q = sql => JSON.parse(execFileSync('flint', ['d1','query','playwithfood','--sql',sql],{maxBuffer:1<<29}).toString()).results;
 const lit = v => v===null?'NULL':typeof v==='number'?String(v):"'"+String(v).replace(/'/g,"''")+"'";
 const out=['PRAGMA foreign_keys=OFF;','BEGIN TRANSACTION;'];
