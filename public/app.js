@@ -336,24 +336,29 @@ function trackCards(d){
 /* Exercise: walking has quick picks; each kind logged gets a stepper; more kinds are one tap away. Calories burned come off the day. */
 let exMore=false;
 function moveCard(d, g, mv, mins, mOk, chips){
-  const list=Rules.exerciseList(mv).filter(([k])=>k!=='walk'), burn=burnOfDay(d), have=new Set(list.map(([k])=>k));
-  const row=([k,min])=>`<div class="track-row"><b>${esc(EXL[k])}${k==='other'&&mv.what?` <span class="sub">(${esc(mv.what)})</span>`:''}</b><div class="stepper"><button data-act="exstep" data-k="${k}" data-d="-5" aria-label="Less ${esc(EXL[k].toLowerCase())}">${mark('minus')}</button><span>${min} min</span><button data-act="exstep" data-k="${k}" data-d="5" aria-label="More ${esc(EXL[k].toLowerCase())}">${mark('plus')}</button></div></div>`;
+  const list=Rules.exerciseList(mv).filter(([k])=>k!=='walk'), burn=burnOfDay(d);
+  if (mv.lift && !(mv.ex&&mv.ex.weights)) list.unshift(['weights', 30, true]); // logged with the old "strength workout" button, without minutes
+  const have=new Set(list.map(([k])=>k));
+  const row=([k,min,old])=>`<div class="track-row"><b>${esc(EXL[k])}${k==='other'&&mv.what?` <span class="sub">(${esc(mv.what)})</span>`:''}</b><div class="stepper"><button data-act="exstep" data-k="${k}" data-d="-5" aria-label="Less ${esc(EXL[k].toLowerCase())}">${mark('minus')}</button><span>${old?'Done':min+' min'}</span><button data-act="exstep" data-k="${k}" data-d="5" aria-label="More ${esc(EXL[k].toLowerCase())}">${mark('plus')}</button></div></div>`;
   return `<article class="track ${mOk?'done':''}"><div class="track-h">${spr('shoe')}<h3>Exercise</h3><span class="kcal">${mins?mins+' min':'goal '+g.move+' min'}${burn?` · ${fmt(burn)} cal`:''}${mOk?mark('check'):''}</span></div>
     ${row(['walk', mv.walk||0])}
     ${chips('walk',[10,20,30,45,60],mv.walk,v=>v)}
     ${list.map(row).join('')}
     ${exMore?`<div class="field">Add exercise<div class="tfs">${Rules.EXERCISES.filter(([k])=>k!=='walk'&&!have.has(k)).map(([k,l])=>`<button class="tf" data-act="exadd" data-k="${k}">+ ${esc(l)}</button>`).join('')}</div></div>`:''}
-    <div class="tfs">${exMore?'':`<button class="tf" data-act="exmore">+ Run, bike, swim…</button>`}<button class="tf ${mv.lift?'on':''}" data-act="lift">Strength workout${mv.lift?mark('check'):''}</button></div>
+    ${exMore?'':`<div class="tfs"><button class="tf" data-act="exmore">+ Run, bike, strength…</button></div>`}
     ${burn?`<p class="sub">About ${fmt(burn)} calories burned, taken off today’s calories.${ME.state.weight?'':' Add your weight on the Me tab for a closer number.'}</p>`:''}</article>`;
 }
 function exSet(d, k, v){
   if (k==='walk'||k==='other') return moveSet(d, k, v);
   const m={...(d.move||{})}, ex={...(m.ex||{})};
+  if (k==='weights') delete m.lift; // minutes replace the old yes/no strength flag
   if (v>0) ex[k]=v; else delete ex[k];
   if (Object.keys(ex).length) m.ex=ex; else delete m.ex;
   if (Object.keys(m).length) d.move=m; else delete d.move;
 }
-const exMin = (d, k) => { const m=d.move||{}; return (k==='walk'||k==='other' ? m[k] : m.ex&&m.ex[k]) || 0; };
+/* Minutes of one kind. A day logged with the old strength flag and no minutes counts as 30 (as burnOf does), so changing it never
+   quietly turns a finished day into a missed one. */
+const exMin = (d, k) => { const m=d.move||{}; return (k==='walk'||k==='other' ? m[k] : m.ex&&m.ex[k]) || (k==='weights'&&m.lift?30:0); };
 /* Change today's (or a past day's) sleep or exercise, save it, and celebrate when a goal is newly met. */
 function setSleep(d, key, mins){
   const g=goalsFor(sel), s={...(d.sleep||{}), [key]:mins};
@@ -860,7 +865,6 @@ document.addEventListener('click', async e=>{
     case 'exadd': exMore=false; track(d=>exSet(d, ds.k, exMin(d,ds.k)||15)); break;
     case 'exmore': exMore=true; render(); break;
     case 'otherstep': track(d=>moveSet(d,'other',Math.max(0,Math.min(600,((d.move&&d.move.other)||0)+(+ds.d))))); break;
-    case 'lift': track(d=>moveSet(d,'lift',!(d.move&&d.move.lift))); break;
     case 'avatar': avatarSheet(); break;
     case 'setav': saveMe({avatar:ds.id}); document.querySelectorAll('.av-grid button').forEach(b=>b.classList.toggle('on',b===el)); renderHud(); renderTabs(); if (tab==='me') $('view').innerHTML=vMe(); toast(ds.id, `You’re ${F[ds.id].name.toLowerCase()} now.`); break;
     case 'rename': renameSheet(); break;

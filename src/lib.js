@@ -197,7 +197,7 @@ function cleanMeal(m) {
 /* ---------- Sleep and exercise ----------
    A day can also carry  sleep: {h, bed, wake}  (hours slept the night before; bed and wake are minutes after midnight,
    and h follows from them. Entries made by hours alone have no bed or wake)
-   and  move: {walk, other, what, lift}  (walking minutes, other minutes with an optional name, strength workout done). */
+   and  move: {walk, other, what, lift, ex}  (see shared.js: minutes by kind of exercise; lift is the older strength-workout flag). */
 /* Copy of a day with its sleep and exercise tidied; empty ones are dropped. */
 function cleanDay(d) {
   if (!d || typeof d !== 'object') return d;

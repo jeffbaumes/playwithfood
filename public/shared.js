@@ -199,10 +199,11 @@ export function applyGoals(goals, g, from) {
 /* ---------- Sleep and exercise ----------
    A day can carry  sleep: {h, bed, wake}  (hours slept the night before; bed and wake are minutes after midnight, h follows from them;
    entries made by hours alone have no bed or wake)  and  move: {walk, other, what, lift, ex}: walking minutes, other minutes with an
-   optional name, a strength workout done, and ex, minutes of other kinds of exercise by kind ({run: 20, bike: 30}). */
+   optional name, and ex, minutes of other kinds of exercise by kind ({run: 20, weights: 30}). Strength is one of those kinds
+   (weights). lift is the older "did a strength workout" flag: days that have it still count as done, but new entries log minutes. */
 /* Kinds of exercise: [id, label, MET]. walk and other sit at the top of move (older days have them); the rest go in move.ex.
    MET is how many times resting energy the activity burns (Compendium of Physical Activities, middling effort). */
-export const EXERCISES = [['walk', 'Walk', 3.5], ['run', 'Run', 9], ['bike', 'Bike', 7], ['swim', 'Swim', 7], ['hike', 'Hike', 6], ['weights', 'Weights', 5],
+export const EXERCISES = [['walk', 'Walk', 3.5], ['run', 'Run', 9], ['bike', 'Bike', 7], ['swim', 'Swim', 7], ['hike', 'Hike', 6], ['weights', 'Strength', 5],
   ['yoga', 'Yoga', 3], ['dance', 'Dance', 5], ['sports', 'Sports', 7], ['cardio', 'Cardio machine', 7], ['chores', 'Yard or housework', 3.5], ['other', 'Other', 4]];
 export const EX_KEYS = EXERCISES.map((e) => e[0]).filter((k) => k !== 'walk' && k !== 'other');
 const MET = Object.fromEntries(EXERCISES.map((e) => [e[0], e[2]]));

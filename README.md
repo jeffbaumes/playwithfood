@@ -27,7 +27,8 @@ where `ex` holds minutes of other kinds of exercise (`{run: 20, bike: 30}`; the 
 There are four streaks (food, sleep, exercise, and everything, which needs all three on the same day).
 The sleep goal is a bedtime and a wake-up time (default 11 pm and 7 am, so 8 hours). A night counts when you were in bed
 by the goal bedtime and slept the goal length, each with 30 minutes of slack; entries with hours only are judged on hours.
-The exercise goal defaults to 30 minutes (a strength workout also counts). Exercise counts as negative calories: each kind has a
+The exercise goal defaults to 30 minutes of any kind of exercise, strength included (`ex.weights`). Older days logged with
+the yes/no strength-workout flag (`lift`) still count as done. Exercise counts as negative calories: each kind has a
 MET value, and `burnOf` works out (MET − 1) × kg × hours from the weight in About you (70 kg if none is given). The day's calorie bar
 shows food minus that.
 

@@ -139,6 +139,10 @@ test('MCP: exercise kinds, calories burned, carb and fat goals, food weights and
   const ex = await tool('log_exercise', { date: TODAY, walk_minutes: 20, activities: { run: 30 } });
   assert.deepEqual(ex.exercise.activities, { walk: 20, run: 30 });
   assert.equal(ex.exercise.kcal_burned, Math.round((2.5 * 20 / 60 + 8 * 30 / 60) * 176 / 2.20462));
+  const st = await tool('log_exercise', { date: TODAY, strength: true });
+  assert.equal(st.exercise.activities.weights, 30); assert.equal(st.exercise.strength_workout, true);
+  const st2 = await tool('log_exercise', { date: TODAY, activities: { weights: 45 } });
+  assert.equal(st2.exercise.activities.weights, 45); assert.equal(st2.exercise.active_minutes, 95);
   const g = await tool('set_goals', { carbs: 180, fat: 55 });
   assert.equal(g.goals.carbs, 180); assert.equal(g.goals.fat, 55);
   const f = await tool('create_my_food', { name: 'Burrito bowl', group: 'grain', kcal: 650, protein: 30, fat: 20, carbs: 80, weight_grams: 450, food_groups: { grain: 2, protein: 2, veg: 1 } });
