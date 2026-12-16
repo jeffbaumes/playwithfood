@@ -502,10 +502,10 @@ function vPantry(){
   let h='';
   h+=`<div class="sec-h"><h2>Saved meals</h2><span>${SAVED.length}</span></div><div class="rowcard"><button class="chip go" style="justify-self:start" data-act="newsaved">New saved meal</button>`;
   if (!SAVED.length) h+=`<div class="sub">Make a meal you eat often, or build one on a day and tap Save meal. Then add it to any day in one tap.</div>`;
-  SAVED.forEach((s,i)=>{ const n=nut(s.m.items); h+=`<div class="saved">${plate(s.m,'',1)}<div><b>${esc(s.name)}</b><small>${fmt(n.kcal)} cal · ${fmt(n.p)}g P · ${fmt(n.c)}g C · ${fmt(n.f)}g F · ${s.m.items.length} food${s.m.items.length===1?'':'s'}</small></div><button class="linkbtn" data-act="editsaved" data-i="${i}">Edit</button><button class="linkbtn del" data-act="delsaved" data-i="${i}">Delete</button></div>`; });
+  SAVED.forEach((s,i)=>{ const n=nut(s.m.items); h+=`<div class="saved">${plate(s.m,'',1)}<div><b>${esc(s.name)}</b><small>${fmt(n.kcal)} cal · ${fmt(n.p)}g P · ${fmt(n.c)}g C · ${fmt(n.f)}g F · ${s.m.items.length} food${s.m.items.length===1?'':'s'} · ${s.private?'private':'shared'}</small></div><button class="linkbtn" data-act="editsaved" data-i="${i}">Edit</button><button class="linkbtn del" data-act="delsaved" data-i="${i}">Delete</button></div>`; });
   h+=`</div><div class="sec-h"><h2>My foods</h2><span>${MINE.length}</span></div><div class="rowcard"><button class="chip go" style="justify-self:start" data-act="newfood">New food</button>`;
   if (!MINE.length) h+=`<div class="sub">Make foods that aren’t in the list, like a family recipe or a café order. Set the calories, protein, carbs and fat, and pick an icon.</div>`;
-  MINE.forEach(d=>{ const w=d.gw?` (${fmt(d.gw)} ${d.g==='drink'?'ml':'g'})`:''; h+=`<div class="saved"><span class="plbox" style="width:36px">${iconImg(d.icon)}</span><div><b>${esc(d.name)}</b><small>${fmt(d.kcal)} cal · ${fmt(d.p)}g P · ${fmt(d.c)}g C · ${fmt(d.f)}g F · ${esc(d.serv)}${w}</small></div><button class="linkbtn" data-act="editfood" data-id="${d.id}">Edit</button><button class="linkbtn del" data-act="delfood" data-id="${d.id}">Delete</button></div>`; });
+  MINE.forEach(d=>{ const w=d.gw?` (${fmt(d.gw)} ${d.g==='drink'?'ml':'g'})`:''; h+=`<div class="saved"><span class="plbox" style="width:36px">${iconImg(d.icon)}</span><div><b>${esc(d.name)}</b><small>${fmt(d.kcal)} cal · ${fmt(d.p)}g P · ${fmt(d.c)}g C · ${fmt(d.f)}g F · ${esc(d.serv)}${w} · ${d.private?'private':'shared'}</small></div><button class="linkbtn" data-act="editfood" data-id="${d.id}">Edit</button><button class="linkbtn del" data-act="delfood" data-id="${d.id}">Delete</button></div>`; });
   h+=`</div>`;
   return h;
 }
@@ -613,13 +613,16 @@ function bAct(...ops){
 const autoName = m => m.items.filter(i=>!isDrink(i)&&!hostOf(m,i)).slice(0,2).map(it=>foodOfItem(it).name).join(' & ')||'My meal';
 function openSavedBuilder(i){
   const x=i==null?null:SAVED[i];
-  B={slot:'lunch', sel:null, cat:'recent', q:'', hop:-1, draft:{items:x?structuredClone(x.m.items):[], eaten:false}, savedId:x?x.id:null, savedName:x?x.name:''};
+  B={slot:'lunch', sel:null, cat:'recent', q:'', hop:-1, draft:{items:x?structuredClone(x.m.items):[], eaten:false}, savedId:x?x.id:null, savedName:x?x.name:'', savedPrivate:x?!!x.private:false};
   B.orig=JSON.stringify(B.draft.items); openBuilder(B.slot, true);
 }
+/* Things people make are shared unless kept private: anyone can find them by name and add them, with your handle. */
+const privateBox=(id, on, what)=>`<label class="check"><input type="checkbox" id="${id}"${on?' checked':''}> Keep this ${what} private<small>Otherwise anyone on Play With Food can find it by name and add it. They see your handle.</small></label>`;
 function savedNameSheet(){
   const m=curMeal(), name=B.savedName||autoName(m);
   openSheet(`<div class="s-head"><h2>Name this meal</h2><button class="chip soft" data-act="nameback">Back</button></div><div class="s-body">
     <label class="field">Name<input id="savedNameInput" maxlength="60" value="${esc(name)}"></label>
+    ${privateBox('savedPriv', B.savedPrivate, 'meal')}
     <p class="sub" style="margin:0">${fmt(nut(m.items).kcal)} cal · ${m.items.length} food${m.items.length===1?'':'s'}. Find it under Saved when you add food, and in the Pantry.</p>
     <button class="big-btn" data-act="dosavemeal">Save meal</button></div>`);
   setTimeout(()=>{ const n=$('savedNameInput'); if (!n) return; n.focus(); n.select(); n.addEventListener('keydown', e=>{ if (e.key==='Enter'){ e.preventDefault(); document.querySelector('[data-act="dosavemeal"]').click(); } }); },50);
@@ -627,8 +630,9 @@ function savedNameSheet(){
 async function saveNamedMeal(){
   const v=$('savedNameInput').value.trim().slice(0,60); if (!v){ $('savedNameInput').focus(); return; }
   const m=curMeal(), copy={items:m.items.map(i=>({...i}))};
-  if (B.savedId){ const r=await api('/saved/'+B.savedId,{method:'PATCH',body:{name:v,m:copy}}); const x=SAVED.find(s=>s.id===B.savedId); if (x){ x.name=r.name; x.m=r.m; } }
-  else { const r=await api('/saved',{method:'POST',body:{name:v,m:copy}}); SAVED.unshift({id:r.id,name:v,m:copy}); }
+  const priv=$('savedPriv').checked;
+  if (B.savedId){ const r=await api('/saved/'+B.savedId,{method:'PATCH',body:{name:v,m:copy,private:priv}}); const x=SAVED.find(s=>s.id===B.savedId); if (x){ x.name=r.name; x.m=r.m; x.private=r.private; } }
+  else { const r=await api('/saved',{method:'POST',body:{name:v,m:copy,private:priv}}); SAVED.unshift({id:r.id,name:v,m:copy,private:r.private}); }
   if (B.draft){ B.orig=JSON.stringify(m.items); closeSheet(); toast('star',`Saved “${v}”. Find it under Saved next time.`); return; }
   B.saved=JSON.stringify(m.items); openBuilder(B.slot,true); toast('star',`Saved “${v}”. Find it under Saved next time.`);
 }
@@ -671,13 +675,30 @@ const tile = f => { const w=wtShort(f); return `<button class="tile" data-act="a
 function renderGrid(){
   const g=$('bGrid'); let list;
   if (B.q){ const q=B.q; list=[...mineFoods(), ...FOODS].filter(f=>f.id!=='mystery' && f.name.toLowerCase().includes(q)).sort((a,b)=>a.name.toLowerCase().indexOf(q)-b.name.toLowerCase().indexOf(q));
-    let h=list.map(tile).join('');
+    let h=list.map(tile).join('')+sharedHTML(q);
     h+=`<button class="tile wide" data-act="newfood" data-name="${esc(B.q)}">${iconImg('dish:oO')}Make “${esc(B.q)}”<small>Create your own food with its own calories and icon.</small></button>`;
     g.innerHTML=h; renderCats(); return; }
   if (B.cat==='saved'){ g.innerHTML = SAVED.map((s,i)=>`<button class="tile wide" data-act="addsaved" data-i="${i}">${plate(s.m,'',1)}${esc(s.name)}<small>${fmt(nut(s.m.items).kcal)} cal</small></button>`).join('') || `<p class="b-empty">Saved meals show up here.</p>`; return; }
   if (B.cat==='mine'){ g.innerHTML = `<button class="tile" data-act="newfood">${iconImg('dish:oO')}New food<small>make your own</small></button>`+mineFoods().map(tile).join(''); return; }
   list = B.cat==='recent' ? recents() : FOODS.filter(f=>f.g===B.cat && f.id!=='mystery');
   g.innerHTML = list.map(tile).join('');
+}
+/* Foods and saved meals other people shared, found by name as you search. Their foods join F (as c_ ids, like your own) so adding
+   one copies its details into the meal, the same as your own foods. */
+let SHARED={q:'', foods:[], meals:[]}, sharedTimer=null;
+function sharedHTML(q){
+  if (q.length<2) return '';
+  if (SHARED.q!==q){ clearTimeout(sharedTimer); sharedTimer=setTimeout(()=>loadShared(q), 250); return ''; }
+  if (!SHARED.foods.length && !SHARED.meals.length) return '';
+  return `<p class="grid-h">Shared by others</p>`
+    + SHARED.foods.map((f,i)=>`<button class="tile" data-act="addshared" data-i="${i}">${iconImg(f.icon)}${esc(f.name)}<small>${esc(f.serv||'1 serving')}</small><span class="by">@${esc(f.handle)}</span></button>`).join('')
+    + SHARED.meals.map((x,i)=>`<button class="tile wide" data-act="addsharedmeal" data-i="${i}">${plate(x.m,'',1)}${esc(x.name)}<small>${fmt(nut(x.m.items).kcal)} cal</small><span class="by">@${esc(x.handle)}</span></button>`).join('');
+}
+async function loadShared(q){
+  let r; try { r=await api('/shared?q='+encodeURIComponent(q)); } catch(e){ return; }
+  r.foods.forEach(f=>{ const id='c_'+f.id; if (!MINE.some(d=>d.id===f.id)) { F[id]=makeFood(f,id); delete SC[id+'|']; } });
+  SHARED={q, foods:r.foods, meals:r.meals};
+  if (B && B.q===q && $('bGrid')) renderGrid();
 }
 /* The op that adds a food, and where the item ended up (a new item, or servings added to one already there). */
 function addOp(slot, n, host){
@@ -808,6 +829,8 @@ document.addEventListener('click', async e=>{
     case 'eat': { if (sel>0){ toast('coffee','That one is still in the future.'); break; } act(sel,{t:'eaten', slot:ds.slot, v:!day(sel)[ds.slot].eaten}); render(); break; }
     case 'close': closeSheet(); break;
     case 'add': addToBuilder([{id:ds.id,q:1}]); break;
+    case 'addshared': { const f=SHARED.foods[+ds.i]; if (f) addToBuilder([{id:'c_'+f.id,q:1}]); break; }
+    case 'addsharedmeal': { const x=SHARED.meals[+ds.i]; if (x && bAct(mergeOp(B.slot, x.m, false, curMeal()))){ B.sel=null; renderBuilder(); renderHud(); toast('star',`Added @${x.handle}’s ${x.name}.`); } break; }
     case 'addsaved': { if (bAct(mergeOp(B.slot, SAVED[+ds.i].m, false, curMeal()))){ B.sel=null; renderBuilder(); renderHud(); } break; }
     case 'mystery': addToBuilder([{id:'mystery',q:1,label:B.q.replace(/^./,c=>c.toUpperCase()).slice(0,40)}]); $('bSearch').value=''; B.q=''; renderGrid(); break;
     case 'cat': B.cat=ds.c; B.q=''; $('bSearch').value=''; renderCats(); renderGrid(); break;
@@ -926,11 +949,12 @@ function renderFoodEditor(){
     <div class="share-btns"><label class="field">Serving<input id="eServ" maxlength="30" value="${esc(e.serv||'')}" placeholder="1 serving"></label>${numField('eGw',e.g==='drink'?'Serving (ml)':'Serving weight (g)',e.gw)}</div>
     <div class="share-btns">${numField('eKcal','Calories',e.kcal)}${numField('eP','Protein (g)',e.p)}${numField('eC','Carbs (g)',e.c)}${numField('eF','Fat (g)',e.f)}</div>
     ${gsFields('e', e.gs||Rules.GS_FOR[e.g]||{})}
+    ${privateBox('ePriv', e.private, 'food')}
     ${e.id?`<label class="check"><input type="checkbox" id="ePast"${e.past?' checked':''}> Also change past days that have this food<small>Normally days you already logged keep the numbers they had. Use this to fix a mistake.</small></label>`:''}
     <div class="auth-err" id="eErr" role="alert"></div>
     <button class="big-btn" data-act="savefood">${e.id?'Save food':EDIT_FROM==='builder'?'Save and add':'Save food'}</button></div>`, true);
 }
-function readEditor(){ if (!$('eName')) return; if ($('ePast')) EDIT.past=$('ePast').checked; Object.assign(EDIT,{name:$('eName').value.trim(), serv:$('eServ').value.trim(), gw:$('eGw').value, kcal:$('eKcal').value, p:$('eP').value, c:$('eC').value, f:$('eF').value});
+function readEditor(){ if (!$('eName')) return; if ($('ePast')) EDIT.past=$('ePast').checked; EDIT.private=$('ePriv').checked; Object.assign(EDIT,{name:$('eName').value.trim(), serv:$('eServ').value.trim(), gw:$('eGw').value, kcal:$('eKcal').value, p:$('eP').value, c:$('eC').value, f:$('eF').value});
   const gs=readGs('e'); EDIT.gs = JSON.stringify(gs)===JSON.stringify(Rules.GS_FOR[EDIT.g]||{}) ? null : gs; }
 /* Food group servings for one serving of a food (fruit, veg, grain, protein, dairy), as number fields. */
 const GS_L=[['fruit','Fruit'],['veg','Veg'],['grain','Grain'],['protein','Protein'],['dairy','Dairy']];
@@ -941,6 +965,7 @@ async function saveFoodEditor(){
   if (!e.name){ $('eErr').textContent='Give the food a name.'; return; }
   const body={name:e.name, g:e.g, serv:e.serv||'1 serving', kcal:+e.kcal||0, p:+e.p||0, c:+e.c||0, f:+e.f||0, icon:e.icon};
   if (+e.gw>0) body.gw=+e.gw; if (e.gs) body.gs=e.gs;
+  body.private=!!e.private;
   if (e.id && e.past) body.updatePast=true;
   const r = e.id ? await api('/foods/'+e.id,{method:'PUT',body}) : await api('/foods',{method:'POST',body});
   const d=r.food; MINE=[d, ...MINE.filter(x=>x.id!==d.id)]; const id=registerMine(d);
@@ -976,7 +1001,8 @@ async function saveToMine(it){
   const f=foodOfItem(it), name=itemName(it).slice(0,40);
   if (MINE.some(d=>d.name.toLowerCase()===name.toLowerCase())) { toast('star', `${name} is already in My foods.`); return; }
   const v=viewOfItem(it), extra={}; if (v.gw) extra.gw=v.gw; if (v.gs && Object.keys(v.gs).length) extra.gs=v.gs;
-  const r=await api('/foods',{method:'POST',body:{name, g:f.g, serv:v.serv||f.serv, ...perServing(it), ...extra, icon:iconOfItem(it)}});
+  // A copy of someone else's food (or a catalog food you changed) stays private, so search doesn't fill up with copies.
+  const r=await api('/foods',{method:'POST',body:{name, g:f.g, serv:v.serv||f.serv, ...perServing(it), ...extra, icon:iconOfItem(it), private:true}});
   MINE=[r.food, ...MINE]; registerMine(r.food); toast('star', `Saved ${name} to My foods.`);
 }
 function mealFoodsSheet(idx){

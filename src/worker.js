@@ -131,8 +131,8 @@ async function postSettle(req, env, me) {
 }
 
 async function listSaved(env, me) {
-  const { results } = await env.DB.prepare('SELECT id, name, data FROM saved WHERE user_id = ? ORDER BY created_at DESC LIMIT 100').bind(me.id).all();
-  return json({ saved: results.map((r) => ({ id: r.id, name: r.name, m: JSON.parse(r.data) })) });
+  const { results } = await env.DB.prepare('SELECT id, name, data, shared FROM saved WHERE user_id = ? ORDER BY created_at DESC LIMIT 100').bind(me.id).all();
+  return json({ saved: results.map((r) => ({ id: r.id, name: r.name, m: JSON.parse(r.data), private: !r.shared })) });
 }
 async function addSaved(req, env, me) {
   const body = await readJSON(req, 24 * 1024);
@@ -140,24 +140,47 @@ async function addSaved(req, env, me) {
   if (!body.m || !Array.isArray(body.m.items)) return fail('That meal doesn’t look right.');
   let meal;
   try { meal = cleanMeal(body.m); } catch (e) { if (e instanceof ItemError) return fail(e.message); throw e; }
-  const res = await env.DB.prepare('INSERT INTO saved (user_id, name, data, created_at) VALUES (?, ?, ?, ?)')
-    .bind(me.id, name, JSON.stringify({ items: meal.items }), now()).run();
-  return json({ id: res.meta.last_row_id }, 201);
+  // Shared unless kept private: anyone signed in can find it in search (see sharedSearch).
+  const res = await env.DB.prepare('INSERT INTO saved (user_id, name, data, created_at, shared) VALUES (?, ?, ?, ?, ?)')
+    .bind(me.id, name, JSON.stringify({ items: meal.items }), now(), body.private === true ? 0 : 1).run();
+  return json({ id: res.meta.last_row_id, private: body.private === true }, 201);
 }
 
 /* Rename a saved meal, change what's in it, or both. */
 async function editSaved(req, env, me, id) {
   const body = await readJSON(req, 24 * 1024);
-  const row = await env.DB.prepare('SELECT name, data FROM saved WHERE id = ? AND user_id = ?').bind(id, me.id).first();
+  const row = await env.DB.prepare('SELECT name, data, shared FROM saved WHERE id = ? AND user_id = ?').bind(id, me.id).first();
   if (!row) return fail('That saved meal is gone.', 404);
-  let name = row.name, data = row.data;
+  let name = row.name, data = row.data, shared = row.shared;
+  if (typeof body.private === 'boolean') shared = body.private ? 0 : 1;
   if (body.name !== undefined) { name = cleanText(body.name, 60); if (!name) return fail('Give the meal a name.'); }
   if (body.m !== undefined) {
     if (!body.m || !Array.isArray(body.m.items) || !body.m.items.length) return fail('A saved meal needs at least one food.');
     try { data = JSON.stringify({ items: cleanMeal(body.m).items }); } catch (e) { if (e instanceof ItemError) return fail(e.message); throw e; }
   }
-  await env.DB.prepare('UPDATE saved SET name = ?, data = ? WHERE id = ? AND user_id = ?').bind(name, data, id, me.id).run();
-  return json({ ok: true, name, m: JSON.parse(data) });
+  await env.DB.prepare('UPDATE saved SET name = ?, data = ?, shared = ? WHERE id = ? AND user_id = ?').bind(name, data, shared, id, me.id).run();
+  return json({ ok: true, name, m: JSON.parse(data), private: !shared });
+}
+
+/* Foods and saved meals other people shared, by name. Not your own (those are already in the app), and nothing between people
+   where one has blocked the other. */
+async function sharedSearch(url, env, me) {
+  const q = cleanText(url.searchParams.get('q'), 40).toLowerCase();
+  if (q.length < 2) return json({ foods: [], meals: [] });
+  const like = '%' + q.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
+  const notBlocked = (col) => `NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.user_id = ${col} AND b.blocked_id = ?1) OR (b.user_id = ?1 AND b.blocked_id = ${col}))`;
+  const [foods, meals] = await Promise.all([
+    env.DB.prepare(`SELECT c.id, c.data, u.handle FROM custom_foods c JOIN users u ON u.id = c.user_id
+      WHERE c.shared = 1 AND c.user_id != ?1 AND lower(json_extract(c.data, '$.name')) LIKE ?2 ESCAPE '\\' AND ${notBlocked('c.user_id')}
+      ORDER BY c.updated_at DESC LIMIT 24`).bind(me.id, like).all(),
+    env.DB.prepare(`SELECT s.id, s.name, s.data, u.handle FROM saved s JOIN users u ON u.id = s.user_id
+      WHERE s.shared = 1 AND s.user_id != ?1 AND lower(s.name) LIKE ?2 ESCAPE '\\' AND ${notBlocked('s.user_id')}
+      ORDER BY s.created_at DESC LIMIT 12`).bind(me.id, like).all(),
+  ]);
+  return json({
+    foods: foods.results.map((r) => ({ id: r.id, handle: r.handle, ...JSON.parse(r.data) })),
+    meals: meals.results.map((r) => ({ id: r.id, handle: r.handle, name: r.name, m: JSON.parse(r.data) })),
+  });
 }
 
 async function searchPeople(url, env, me) {
@@ -245,22 +268,24 @@ async function cheersForMe(url, env, me) {
 
 /* ---------- Custom foods ---------- */
 async function listFoods(env, me) {
-  const { results } = await env.DB.prepare('SELECT id, data FROM custom_foods WHERE user_id = ? ORDER BY updated_at DESC LIMIT 300').bind(me.id).all();
-  return json({ foods: results.map((r) => ({ id: r.id, ...JSON.parse(r.data) })) });
+  const { results } = await env.DB.prepare('SELECT id, data, shared FROM custom_foods WHERE user_id = ? ORDER BY updated_at DESC LIMIT 300').bind(me.id).all();
+  return json({ foods: results.map((r) => ({ id: r.id, ...JSON.parse(r.data), private: !r.shared })) });
 }
 async function saveFood(req, env, me, id) {
   const body = await readJSON(req);
   const food = cleanFood(body);
   if (id) {
-    const r = await env.DB.prepare('UPDATE custom_foods SET data = ?, updated_at = ? WHERE id = ? AND user_id = ?').bind(JSON.stringify(food), now(), id, me.id).run();
+    const priv = typeof body.private === 'boolean' ? (body.private ? 0 : 1) : null; // null: leave sharing as it was
+    const r = await env.DB.prepare('UPDATE custom_foods SET data = ?, updated_at = ?, shared = COALESCE(?, shared) WHERE id = ? AND user_id = ?').bind(JSON.stringify(food), now(), priv, id, me.id).run();
     if (!r.meta.changes) return fail('That food couldn’t be found.', 404);
     const updated = body.updatePast === true ? await updatePastDays(env, me.id, id, food) : 0;
-    return json({ food: { id, ...food }, updated });
+    const row = await env.DB.prepare('SELECT shared FROM custom_foods WHERE id = ?').bind(id).first();
+    return json({ food: { id, ...food, private: !row.shared }, updated });
   }
   const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM custom_foods WHERE user_id = ?').bind(me.id).first();
   if (count.n >= 300) return fail('You’ve made 300 foods. Delete some to make room.');
-  const r = await env.DB.prepare('INSERT INTO custom_foods (user_id, data, created_at, updated_at) VALUES (?, ?, ?, ?)').bind(me.id, JSON.stringify(food), now(), now()).run();
-  return json({ food: { id: r.meta.last_row_id, ...food } }, 201);
+  const r = await env.DB.prepare('INSERT INTO custom_foods (user_id, data, created_at, updated_at, shared) VALUES (?, ?, ?, ?, ?)').bind(me.id, JSON.stringify(food), now(), now(), body.private === true ? 0 : 1).run();
+  return json({ food: { id: r.meta.last_row_id, ...food, private: body.private === true } }, 201);
 }
 
 /* ---------- Router ---------- */
@@ -295,6 +320,7 @@ async function api(req, env, url) {
     return json({ ok: true });
   }
   if (p === '/api/people' && m === 'GET') return searchPeople(url, env, me);
+  if (p === '/api/shared' && m === 'GET') return sharedSearch(url, env, me);
   if ((r = p.match(/^\/api\/people\/([a-z0-9_]{3,20})$/i)) && m === 'GET') return getPerson(url, env, me, r[1]);
   if ((r = p.match(/^\/api\/follow\/([a-z0-9_]{3,20})$/i))) {
     if (m === 'POST') return followPerson(env, me, r[1], true);

@@ -150,3 +150,45 @@ test('MCP: exercise kinds, calories burned, carb and fat goals, food weights and
   const found = await tool('search_foods', { query: 'white bread' });
   assert.ok(JSON.stringify(found).includes('28 g'), JSON.stringify(found).slice(0, 300));
 });
+
+test('foods and saved meals are shared by default, private ones are not, and blocks hide them both ways', async () => {
+  const { makeDB } = await import('./harness.js');
+  const db = makeDB(), ann = makeApp(db), bob = makeApp(db);
+  for (const [app, handle] of [[ann, 'ann_s'], [bob, 'bob_s']]) assert.equal((await app.post('/api/signup', { handle, name: handle, password: 'correct horse battery', avatar: 'apple' })).status, 201);
+  const pub = await ann.post('/api/foods', { name: 'Tofu scramble wrap', g: 'protein', kcal: 380, p: 22, c: 30, f: 16, icon: 'burrito' });
+  assert.equal(pub.data.food.private, false);
+  const priv = await ann.post('/api/foods', { name: 'Tofu secret sauce', g: 'topping', kcal: 50, icon: 'jar:tT', private: true });
+  assert.equal(priv.data.food.private, true);
+  const meal = await ann.post('/api/saved', { name: 'Tofu breakfast', m: { items: [{ k: 1, id: 'c_' + pub.data.food.id, q: 1, tf: null, cf: { name: 'Tofu scramble wrap', g: 'protein', kcal: 380, p: 22, c: 30, f: 16, icon: 'burrito' } }] } });
+  assert.equal(meal.data.private, false);
+  // made before sharing existed: stays private
+  db.prepare("INSERT INTO custom_foods (user_id, data, created_at, updated_at) VALUES (1, ?, 0, 0)").bind(JSON.stringify({ name: 'Tofu old', g: 'protein', kcal: 1, p: 0, c: 0, f: 0, icon: 'dish:oO' })).run();
+
+  let r = (await bob.get('/api/shared?q=tofu')).data;
+  assert.deepEqual(r.foods.map((f) => f.name), ['Tofu scramble wrap']);
+  assert.equal(r.foods[0].handle, 'ann_s');
+  assert.deepEqual(r.meals.map((m) => m.name), ['Tofu breakfast']);
+  assert.equal(r.meals[0].m.items[0].cf.name, 'Tofu scramble wrap');
+  assert.deepEqual((await ann.get('/api/shared?q=tofu')).data, { foods: [], meals: [] }); // your own aren't repeated
+  assert.deepEqual((await bob.get('/api/shared?q=t')).data, { foods: [], meals: [] }); // too short
+  assert.deepEqual((await bob.get('/api/shared?q=%25')).data.foods, []); // % is a letter, not a wildcard
+
+  // Bob can add Ann's shared food to his day
+  const today = new Date().toISOString().slice(0, 10), f = r.foods[0];
+  const add = await bob.post(`/api/days/${today}/changes`, { id: 'share-add-1', today, ops: [{ t: 'add', slot: 'lunch', id: 'c_' + f.id, k: 3, cf: { name: f.name, g: f.g, serv: f.serv, kcal: f.kcal, p: f.p, f: f.f, c: f.c, icon: f.icon } }] });
+  assert.equal(add.status, 200, JSON.stringify(add.data));
+  assert.equal(add.data.day.lunch.items[0].cf.kcal, 380);
+
+  // keeping it private later, and the meal too
+  assert.equal((await ann.put('/api/foods/' + pub.data.food.id, { ...pub.data.food, private: true })).data.food.private, true);
+  assert.equal((await ann.call('PATCH', '/api/saved/' + meal.data.id, { private: true })).data.private, true);
+  r = (await bob.get('/api/shared?q=tofu')).data;
+  assert.equal(r.foods.length + r.meals.length, 0);
+  // an edit that doesn't mention sharing leaves it as it was
+  assert.equal((await ann.put('/api/foods/' + pub.data.food.id, { name: 'Tofu scramble wrap', g: 'protein', kcal: 390, icon: 'burrito' })).data.food.private, true);
+  await ann.put('/api/foods/' + pub.data.food.id, { name: 'Tofu scramble wrap', g: 'protein', kcal: 390, icon: 'burrito', private: false });
+  assert.equal((await bob.get('/api/shared?q=tofu')).data.foods.length, 1);
+  // blocked: hidden both ways
+  assert.equal((await ann.post('/api/followers/bob_s/block', {})).status, 200);
+  assert.equal((await bob.get('/api/shared?q=tofu')).data.foods.length, 0);
+});

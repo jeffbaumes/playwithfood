@@ -56,6 +56,10 @@ app shows it next to the serving. Nutrition set by hand on an item (`nv`) can al
 your own foods can have both too.
 Saved meals can be built in the Pantry without adding them to a day, named when saved, and edited later (`PATCH /api/saved/:id`
 takes `name`, `m` or both).
+Foods and saved meals people make are shared unless they tick "Keep private": anyone signed in finds them by name when searching
+in the meal builder (`GET /api/shared?q=`), with the maker's handle, and can add them. Each food and saved meal has its own
+`shared` flag (migration 0009); ones made before sharing existed stay private, and copies saved from someone else's meal start
+private. Nothing is shared between two people when one has blocked the other.
 Meals store a copy of each food's details (`fd`, or `cf` for your own foods), so editing a food later doesn't change past days unless you tick "also change past days".
 
 ## Changing foods and pixel art without a redeploy
